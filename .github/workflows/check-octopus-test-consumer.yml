@@ -214,6 +214,11 @@ jobs:
       - name: Maven build retry scenarios
         shell: bash
         run: bash .github/scripts/test/maven-build-retry-scenarios.sh
+      # The Gradle counterpart. Same two halves: a lost plugin or dependency download costs a
+      # second attempt with --info, and a compile error or a failing test does not.
+      - name: Gradle retry scenarios
+        shell: bash
+        run: bash .github/scripts/test/gradle-with-retry-scenarios.sh
       # consumer-verify runs the install on the happy path only. A checksum mismatch, a missing
       # file and a maven-version that is not a version are reachable only against a stubbed curl.
       - name: Maven install scenarios

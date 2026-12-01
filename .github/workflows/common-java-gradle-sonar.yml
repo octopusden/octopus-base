@@ -187,7 +187,7 @@ jobs:
           # `testClasses` is named because `-x test` would otherwise drop it, leaving test sources
           # without bytecode. Reverse the whole `-x test` when coverage is wired up.
           # shellcheck disable=SC2086 # sonar-command is a command line, splitting is the point
-          ${SONAR_COMMAND} \
+          bash .octopus-base-sonar/.github/scripts/gradle-with-retry.sh ${SONAR_COMMAND} \
             "${reference_arg[@]}" \
             -Dsonar.host.url="${SONAR_HOST_URL}" \
             -Dsonar.organization="${SONAR_ORGANIZATION}" \
