@@ -15,10 +15,28 @@
 // publication at any other version is reported and dropped — it is not evidence either way,
 // and asking Central about it would answer a different question.
 //
+// A publication routed to GitHub Packages (OCTOPUS_GITHUB_PACKAGES_PUBLICATIONS, the same
+// `<project path>:<publication>` selectors the routing init script reads) is dropped too: it is
+// never sent to Central, so it can never be found there, and listing it turned every repeat
+// release of a routing repository into a "partial overlap" that the preflight lets through to a
+// full build. Dropped per PUBLICATION, never per coordinate: a thin and a fat jar can share one
+// group:artifact, and when only the fat one is routed the coordinate is still uploaded and must
+// stay listed. Dropping a coordinate that IS uploaded is the dangerous direction — it can turn a
+// partial overlap into "all published" and stop a valid release. A selector this script cannot
+// parse is ignored rather than fatal: the routing step rejects it later, and this check fails
+// open.
+//
 // Covered by .github/scripts/test/list-publications-fixture.sh, which runs this against a
 // real java-gradle-plugin + maven-publish build.
 def out = new File(System.getenv('OCTOPUS_COORDS_FILE'))
 def want = System.getenv('OCTOPUS_RELEASE_VERSION')
+def routed = ((System.getenv('OCTOPUS_GITHUB_PACKAGES_PUBLICATIONS') ?: '').split(',')
+        .collect { it.trim() }
+        .findAll { it.startsWith(':') && it.lastIndexOf(':') < it.length() - 1 }
+        .collect { sel ->
+            def cut = sel.lastIndexOf(':')
+            "${cut == 0 ? ':' : sel.substring(0, cut)}|${sel.substring(cut + 1)}".toString()
+        }) as Set
 gradle.projectsEvaluated { g ->
     def seen = new LinkedHashSet<String>()
     g.rootProject.allprojects.each { proj ->
@@ -26,6 +44,10 @@ gradle.projectsEvaluated { g ->
         if (publishing == null) return
         publishing.publications.each { pub ->
             if (!(pub instanceof org.gradle.api.publish.maven.MavenPublication)) return
+            if (routed.contains("${proj.path}|${pub.name}".toString())) {
+                println "skipping ${pub.groupId}:${pub.artifactId}:${pub.version} - routed to GitHub Packages, not Central"
+                return
+            }
             if (pub.version == want) {
                 seen << "${pub.groupId}:${pub.artifactId}".toString()
             } else {

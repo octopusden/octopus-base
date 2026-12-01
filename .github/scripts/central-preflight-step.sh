@@ -15,6 +15,9 @@
 #   RUNNER_TEMP       scratch directory (default /tmp)
 #   LISTING_TIMEOUT   seconds the Gradle listing may take (default 300)
 #   DRY_RUN, GH_TOKEN passed through to central-preflight.sh
+#   OCTOPUS_GITHUB_PACKAGES_PUBLICATIONS
+#                     inherited by the listing, which leaves those publications out
+#                     (see list-publications.init.gradle)
 #
 # Runs from the consumer's checkout, so `./gradlew` is the consumer's wrapper.
 #

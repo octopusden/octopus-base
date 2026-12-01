@@ -581,6 +581,8 @@ jobs:
         env:
           DRY_RUN: ${{ inputs.dry-run }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # So the listing leaves out what goes to GitHub Packages: it never reaches Central.
+          OCTOPUS_GITHUB_PACKAGES_PUBLICATIONS: ${{ inputs.github-packages-publications }}
         run: |
           set -uo pipefail
 

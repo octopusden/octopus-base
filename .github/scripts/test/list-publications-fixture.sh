@@ -115,6 +115,49 @@ grep -qxF 'org.fixture.sub:sub' "$tmp/coords"; check \
 [ "$(wc -l < "$tmp/coords" | tr -d ' ')" = "2" ]; check \
   "lists exactly the two coordinates this release would upload" "the line count is not 2, so a duplicate, the pinned publication or the Ivy publication leaked in"
 
+echo "-- publications routed to GitHub Packages ---------------------------------"
+# Same multi-project build. `:sub:subFat` is routed and shares group:artifact with the CENTRAL
+# publication `:sub:sub`, as a thin and a fat jar do; `:sub:subExtra` is routed and has a
+# coordinate of its own. The routed-only coordinate must go, the shared one must stay.
+cat >> "$multi/build.gradle" <<'G'
+project(':sub') {
+    publishing {
+        publications {
+            register('subFat', MavenPublication) { artifactId = 'sub' }
+            register('subExtra', MavenPublication) { artifactId = 'sub-extra' }
+        }
+    }
+}
+G
+routed_list() { # <selectors>
+  : > "$tmp/coords"
+  ( cd "$FIXTURE" && OCTOPUS_COORDS_FILE="$tmp/coords" OCTOPUS_RELEASE_VERSION=7.7.7 \
+      OCTOPUS_GITHUB_PACKAGES_PUBLICATIONS="$1" \
+      ./gradlew --project-dir "$multi" help -q --init-script "$INIT" \
+      -Dorg.gradle.configureondemand=false -Dorg.gradle.configuration-cache=false \
+      -PfixtureVersion=7.7.7 ) > "$tmp/log" 2>&1
+}
+
+routed_list ''
+grep -qxF 'org.fixture.sub:sub-extra' "$tmp/coords"; check \
+  "lists a routable publication when nothing is routed" "the fixture's extra publication is missing, so the routed cases below prove nothing"
+
+routed_list ' :sub:subFat , :sub:subExtra '
+! grep -qxF 'org.fixture.sub:sub-extra' "$tmp/coords"; check \
+  "leaves out a publication routed to GitHub Packages" "a routed publication was listed — it never reaches Central, so every repeat release reads as a partial overlap and runs a full build"
+grep -qxF 'org.fixture.sub:sub' "$tmp/coords"; check \
+  "keeps a coordinate that a Central publication still uploads" "a coordinate shared by a routed and a Central publication was dropped — this direction can produce a false 'all published' and stop a valid release"
+grep -qxF 'org.fixture.fixture-root:fixture-root' "$tmp/coords"; check \
+  "keeps the other projects' publications" "routing in one project removed publications elsewhere"
+grep -q "routed to GitHub Packages" "$tmp/log"; check \
+  "says which publications it dropped as routed" "the routed publications were dropped silently"
+
+routed_list 'subExtra,:sub:,:nope:subExtra'
+grep -qxF 'org.fixture.sub:sub-extra' "$tmp/coords"; check \
+  "ignores selectors that are not project-qualified or name another project" "a malformed or foreign selector dropped a publication — the routing step rejects those, this listing must not act on them"
+[ -s "$tmp/coords" ]; check \
+  "a malformed selector does not break the listing" "the listing wrote nothing — the preflight would silently do nothing"
+
 echo "-- publications at another version ----------------------------------------"
 # The build is at 9.9.9-fixture; the release claims to be releasing 1.2.3. Nothing matches.
 list 1.2.3 9.9.9-fixture
