@@ -119,7 +119,14 @@ echo "-- publications routed to GitHub Packages --------------------------------
 # Same multi-project build. `:sub:subFat` is routed and shares group:artifact with the CENTRAL
 # publication `:sub:sub`, as a thin and a fat jar do; `:sub:subExtra` is routed and has a
 # coordinate of its own. The routed-only coordinate must go, the shared one must stay.
+# The GitHubPackages repository is declared only in the projects named by -PghRepoIn, because
+# whether a project declares one decides whether its selector routes anything at all.
 cat >> "$multi/build.gradle" <<'G'
+allprojects {
+    if ((findProperty('ghRepoIn') ?: '').toString().split(',').contains(project.path)) {
+        publishing.repositories { maven { name = 'GitHubPackages'; url = uri("${rootDir}/gh-packages") } }
+    }
+}
 project(':sub') {
     publishing {
         publications {
@@ -129,13 +136,13 @@ project(':sub') {
     }
 }
 G
-routed_list() { # <selectors>
+routed_list() { # <selectors> [<projects declaring GitHubPackages>, default :sub]
   : > "$tmp/coords"
   ( cd "$FIXTURE" && OCTOPUS_COORDS_FILE="$tmp/coords" OCTOPUS_RELEASE_VERSION=7.7.7 \
       OCTOPUS_GITHUB_PACKAGES_PUBLICATIONS="$1" \
       ./gradlew --project-dir "$multi" help -q --init-script "$INIT" \
       -Dorg.gradle.configureondemand=false -Dorg.gradle.configuration-cache=false \
-      -PfixtureVersion=7.7.7 ) > "$tmp/log" 2>&1
+      -PfixtureVersion=7.7.7 -PghRepoIn="${2-:sub}" ) > "$tmp/log" 2>&1
 }
 
 routed_list ''
@@ -157,6 +164,18 @@ grep -qxF 'org.fixture.sub:sub-extra' "$tmp/coords"; check \
   "ignores selectors that are not project-qualified or name another project" "a malformed or foreign selector dropped a publication — the routing step rejects those, this listing must not act on them"
 [ -s "$tmp/coords" ]; check \
   "a malformed selector does not break the listing" "the listing wrote nothing — the preflight would silently do nothing"
+
+routed_list ':sub:subExtra' ''
+grep -qxF 'org.fixture.sub:sub-extra' "$tmp/coords"; check \
+  "keeps a publication whose project declares no GitHubPackages repository" "a selector the routing step rejects dropped a publication — the preflight would then say 'already on Central' instead of the real configuration error"
+
+# The root project's selectors have no path before the colon (cut == 0). Both of its publications
+# share one coordinate, so the coordinate goes only when both are routed.
+routed_list ':fixture-root,:fixture-rootTwin' ':'
+! grep -qxF 'org.fixture.fixture-root:fixture-root' "$tmp/coords"; check \
+  "routes the root project's publications" "a ':name' selector did not match the root project"
+grep -qxF 'org.fixture.sub:sub-extra' "$tmp/coords"; check \
+  "a root selector leaves subprojects alone" "a root-project selector dropped a subproject's publication"
 
 echo "-- publications at another version ----------------------------------------"
 # The build is at 9.9.9-fixture; the release claims to be releasing 1.2.3. Nothing matches.

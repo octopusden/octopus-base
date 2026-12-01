@@ -112,4 +112,12 @@ if skipped="$(grep -F 'not the version being released' "$log" 2>/dev/null)" && [
   printf '%s\n' "$skipped" | sed 's/^/  /'
 fi
 
+# Not a warning — routing a publication is configuration, not a defect. Printed because the log
+# above is shown only when nothing was listed, and a block that silently lacks a publication the
+# build declares reads like a broken listing.
+if routed="$(grep -F 'routed to GitHub Packages' "$log" 2>/dev/null)" && [ -n "$routed" ]; then
+  echo "Left out as routed to GitHub Packages (they never reach Central):"
+  printf '%s\n' "$routed" | sed 's/^/  /'
+fi
+
 COORDS_FILE="$coords" bash "$HELPER_DIR/central-preflight.sh"

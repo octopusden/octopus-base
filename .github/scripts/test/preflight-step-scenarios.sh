@@ -140,6 +140,16 @@ GRADLEW="$MIXED" REPO1_CODES=404 \
 GRADLEW="$WRITES_ONE" REPO1_CODES=404 \
   run "says nothing about other versions when there are none" 0 "" "Publication at another version"
 
+echo "-- a publication routed to GitHub Packages is named, not hidden -----------"
+ROUTED='printf "org.octopusden.octopus:client\n" > "$OCTOPUS_COORDS_FILE"
+echo "skipping org.octopusden.octopus:client-fat:2.0.105 - routed to GitHub Packages, not Central"'
+GRADLEW="$ROUTED" REPO1_CODES=404 \
+  run "names a publication left out as routed" 0 "^  skipping org.octopusden.octopus:client-fat:2.0.105 - routed" "::warning title=Publication at another version"
+GRADLEW="$ROUTED" REPO1_CODES=404 \
+  run "routing is information, never a warning or a stop" 0 "the version is free" "::warning|::error"
+GRADLEW="$WRITES_ONE" REPO1_CODES=404 \
+  run "says nothing about routing when nothing is routed" 0 "" "Left out as routed"
+
 echo
 echo "passed=$pass failed=$fail"
 [ "$fail" -eq 0 ]

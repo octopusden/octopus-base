@@ -22,9 +22,11 @@
 // full build. Dropped per PUBLICATION, never per coordinate: a thin and a fat jar can share one
 // group:artifact, and when only the fat one is routed the coordinate is still uploaded and must
 // stay listed. Dropping a coordinate that IS uploaded is the dangerous direction — it can turn a
-// partial overlap into "all published" and stop a valid release. A selector this script cannot
-// parse is ignored rather than fatal: the routing step rejects it later, and this check fails
-// open.
+// partial overlap into "all published" and stop a valid release. Only a selector the routing
+// step would ACCEPT drops anything: one it cannot parse, or one whose project declares no
+// repository called GitHubPackages, is ignored here rather than fatal. The routing step rejects
+// it after the preflight, and dropping it here would let the preflight answer "already on
+// Central" in place of that real configuration error.
 //
 // Covered by .github/scripts/test/list-publications-fixture.sh, which runs this against a
 // real java-gradle-plugin + maven-publish build.
@@ -42,9 +44,13 @@ gradle.projectsEvaluated { g ->
     g.rootProject.allprojects.each { proj ->
         def publishing = proj.extensions.findByName('publishing')
         if (publishing == null) return
+        // What the routing step requires: a Maven repository of that name, the only kind that
+        // gets the PublishToMavenRepository task it looks for.
+        def routable = publishing.repositories.findByName('GitHubPackages') instanceof
+                org.gradle.api.artifacts.repositories.MavenArtifactRepository
         publishing.publications.each { pub ->
             if (!(pub instanceof org.gradle.api.publish.maven.MavenPublication)) return
-            if (routed.contains("${proj.path}|${pub.name}".toString())) {
+            if (routable && routed.contains("${proj.path}|${pub.name}".toString())) {
                 println "skipping ${pub.groupId}:${pub.artifactId}:${pub.version} - routed to GitHub Packages, not Central"
                 return
             }
