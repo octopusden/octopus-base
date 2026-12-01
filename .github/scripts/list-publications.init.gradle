@@ -26,7 +26,10 @@
 // step would ACCEPT drops anything: one it cannot parse, or one whose project declares no
 // repository called GitHubPackages, is ignored here rather than fatal. The routing step rejects
 // it after the preflight, and dropping it here would let the preflight answer "already on
-// Central" in place of that real configuration error.
+// Central" in place of that real configuration error. The two agree only on the same project
+// configuration: the listing runs with -Pnexus=true, as the Sonatype upload does, while the
+// routing validation step does not, so a build that declares GitHubPackages only under `nexus`
+// would still be judged differently. None of the repositories that route a publication does.
 //
 // Covered by .github/scripts/test/list-publications-fixture.sh, which runs this against a
 // real java-gradle-plugin + maven-publish build.

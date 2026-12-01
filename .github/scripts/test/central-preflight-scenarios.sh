@@ -172,7 +172,7 @@ REPO1_CODES=200 TAG_STATE=fail RELEASE_STATE=yes ROUTED="$R" \
 REPO1_CODES=200 TAG_STATE=no RELEASE_STATE=no ROUTED='  ' \
   run "says nothing about GitHub Packages when nothing is routed" 1 "Version published but not recorded" "GitHub Packages"
 REPO1_CODES=404 ROUTED="$R" \
-  run "routing alone never stops a release" 0 "the version is free" "::error"
+  run "routing alone never stops a release, nor adds the note to a go" 0 "the version is free" "::error|GitHub Packages"
 
 echo
 echo "passed=$pass failed=$fail"
