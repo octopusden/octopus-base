@@ -58,6 +58,7 @@ run() {
     EXPECT_COORDS="${COORDS-org.octopusden.octopus:client}" \
     EXPECT_VERSION="${VERSION:-2.0.105}" \
     TAG_STATE="${TAG_STATE:-no}" RELEASE_STATE="${RELEASE_STATE:-no}" \
+    OCTOPUS_GITHUB_PACKAGES_PUBLICATIONS="${ROUTED:-}" \
     "${BASH:-bash}" "$SCRIPT" >"$out" 2>&1
   rc=$?
 
@@ -157,6 +158,21 @@ DRY=true REPO1_CODES=200 TAG_STATE=yes RELEASE_STATE=yes \
 echo "-- no GitHub context -----------------------------------------------------"
 REPO='' REPO1_CODES=200 \
   run "still stops without a repository to ask about the tag" 1 "could not be determined"
+
+echo "-- a release that also routes to GitHub Packages --------------------------"
+# recover-release.sh finishes Central's record only; the routed publications are a ledger it
+# never touches (#259), so every stopping verdict must say so when there are any.
+R=':automation:maven, :plugin:maven'
+REPO1_CODES=200 TAG_STATE=no RELEASE_STATE=no ROUTED="$R" \
+  run "the #189 recovery says it does not publish the routed publications" 1 "Version published but not recorded.*GitHub Packages \\(:automation:maven, :plugin:maven\\)\\. Nothing above publishes them — recover-release.sh included"
+REPO1_CODES=200 TAG_STATE=yes RELEASE_STATE=yes ROUTED="$R" \
+  run "so does 'already released': the package can be missing anyway" 1 "Version already released.*GitHub Packages"
+REPO1_CODES=200 TAG_STATE=fail RELEASE_STATE=yes ROUTED="$R" \
+  run "so does the undetermined verdict" 1 "could not be determined.*GitHub Packages"
+REPO1_CODES=200 TAG_STATE=no RELEASE_STATE=no ROUTED='  ' \
+  run "says nothing about GitHub Packages when nothing is routed" 1 "Version published but not recorded" "GitHub Packages"
+REPO1_CODES=404 ROUTED="$R" \
+  run "routing alone never stops a release" 0 "the version is free" "::error"
 
 echo
 echo "passed=$pass failed=$fail"
