@@ -68,7 +68,8 @@ Manual trigger: `Actions` → `Merge Gate` → provide `octopus_base_ref`, `veri
 Release trigger: `Release octopus-base` with `verify_octopus_test=true`.
 
 Required secret:
-- repository secret `OCTOPUS_TEST_PUSH_TOKEN`
+- repository secret `OCTOPUS_TEST_PUSH_TOKEN`: fine-grained token of `octopusden`, only `octopus-test`,
+  with Contents and Workflows read-write and Actions read
 
 ## Manual fallback: consumer verification in octopus-test
 
