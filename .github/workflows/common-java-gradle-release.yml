@@ -951,6 +951,20 @@ jobs:
           RESUME_DEPLOYMENT_ID: ${{ inputs.resume-deployment-id }}
           RELEASE_FLOW: gradle
 
+      # Finish mode only. The earlier run may or may not have reached the publish below, and a
+      # GitHub Packages version cannot be published twice, so ask first. Same registry and token
+      # as the publish; fails closed (see the script).
+      # Covered by .github/scripts/test/github-packages-presence-scenarios.sh.
+      - name: Check GitHub Packages before finishing
+        id: ghp-presence
+        if: ${{ inputs.github-packages-publications != '' && steps.preflight.outputs.mode == 'finish' }}
+        env:
+          ROUTED_FILE: ${{ runner.temp }}/routed-publications.txt
+          REGISTRY_OVERRIDE: ${{ inputs.github-packages-repository != '' && format('https://maven.pkg.github.com/{0}', inputs.github-packages-repository) || '' }}
+          GITHUB_PACKAGES_USERNAME: ${{ github.repository_owner }}
+          GITHUB_PACKAGES_TOKEN: ${{ inputs.github-packages-repository != '' && secrets.OCTOPUS_SHARED_PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
+        run: bash .octopus-base-helper/.github/scripts/github-packages-presence.sh
+
       # After Central, which fails in far more ways: most failures then happen before anything is
       # written here, leaving nothing to clean up. A package version can be deleted; a Central one
       # cannot. Still runs when publish-to-nexus is false, so this can be the only Maven target.
@@ -959,20 +973,6 @@ jobs:
       # GITHUB_TOKEN reaches only this repository; the validation step has already failed the
       # release if a shared registry was named without its token, so the fallback below cannot
       # quietly send one that would be refused.
-      # Finish mode only. The earlier run may or may not have reached the publish below, and a
-      # GitHub Packages version cannot be published twice, so ask first. Same registry and token
-      # as the publish; fails closed (see the script).
-      # Covered by .github/scripts/test/github-packages-presence-scenarios.sh.
-      - name: Check GitHub Packages before finishing
-        id: ghp-presence
-        if: ${{ !inputs.dry-run && inputs.github-packages-publications != '' && steps.preflight.outputs.mode == 'finish' }}
-        env:
-          ROUTED_FILE: ${{ runner.temp }}/routed-publications.txt
-          REGISTRY_OVERRIDE: ${{ inputs.github-packages-repository != '' && format('https://maven.pkg.github.com/{0}', inputs.github-packages-repository) || '' }}
-          GITHUB_PACKAGES_USERNAME: ${{ github.repository_owner }}
-          GITHUB_PACKAGES_TOKEN: ${{ inputs.github-packages-repository != '' && secrets.OCTOPUS_SHARED_PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
-        run: bash .octopus-base-helper/.github/scripts/github-packages-presence.sh
-
       - name: Publish to GitHub Packages
         if: ${{ !inputs.dry-run && inputs.github-packages-publications != '' && (steps.preflight.outputs.mode != 'finish' || steps.ghp-presence.outputs.missing == 'true') }}
         env:

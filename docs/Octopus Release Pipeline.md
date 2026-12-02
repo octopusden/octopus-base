@@ -489,7 +489,7 @@ over; the script has a `fail_transient` helper but no code path reaches it.
 | `published` | no | Success — everything is `PUBLISHED` and resolvable on repo1. |
 | `deterministic` | no | Validation errors, 401/403, a `FAILED` deployment, wrong version or namespace, more than one staging repository. Retrying cannot help. |
 | `transient` | **yes** | Unambiguous infrastructure signals (5xx, timeout, connection reset or refused) **before anything was staged**. The only retryable class. |
-| `resumable` | no | A staging repository or deployment already exists. Gradle flow: a plain re-run would upload the version a second time, so re-dispatch with `resume-deployment-id`. Maven flow: *Finish publication* never uploads, so **Re-run failed jobs** on the same run is the recovery. Either way, do not restart the release from the external system that dispatched it: a new run uploads the version again and Central rejects it. |
+| `resumable` | no | A staging repository or deployment already exists. Gradle flow: a plain re-run would upload the version a second time, so re-dispatch with `resume-deployment-id` — or, once Central serves every artifact, re-dispatch a hybrid-flow release without it, which [finishes](#finishing-a-half-published-release) it. Maven flow: *Finish publication* never uploads, so **Re-run failed jobs** on the same run is the recovery. Before Central serves the version, do not restart the release from the external system that dispatched it: a new run uploads the version again and Central rejects it. |
 | `unknown` | unknown | Nothing matched. There is no evidence a retry will help. |
 
 Companion markers: `RELEASE_PUBLISH_DEPLOYMENT_ID`, `RELEASE_PUBLISH_COMPAT_KEY`, and — for
@@ -809,7 +809,7 @@ otherwise it stops as before and says which one failed:
 |---|---|
 | `flow-type: hybrid` | the checkout is pinned by `commit-hash`, which the re-dispatch carries again, so the tag lands on the commit that was built. The public flow re-resolves the branch. |
 | neither the tag nor the GitHub release exists | that is what a run which died before tagging leaves. A tag without a release is a different state, which old versions of real repositories are in, with its own remedy (re-run the failed tagging job). |
-| no `v*` tag newer than this version | registration prepends to `octopus-release-log`, and release post-processing reads the first line. Finishing an older version would put it on top; `recover-release.sh` inserts it in order instead. |
+| no `v*` tag newer than this version | registration prepends to `octopus-release-log`, and release post-processing reads the first line. Finishing an older version would put it on top; `recover-release.sh` inserts it in order instead. This also refuses a maintenance-line version (1.4.7 while v2.3.0 exists), which an ordinary release would prepend all the same — the price of refusing a stale dispatch of an old version. Tags other than `v` followed by dot-separated numbers are not compared. |
 | not a dry run, and the step output could be written | a run that could not skip the upload would only be refused by Central. |
 
 In finish mode the run builds and uploads nothing: the Gradle build, the docker build and push
@@ -817,7 +817,9 @@ In finish mode the run builds and uploads nothing: the Gradle build, the docker 
 Sonatype and the Portal are skipped. It publishes the routed GitHub Packages publications if they
 are missing — asking the registry first, because a version there cannot be published twice, and
 failing rather than guessing if it does not answer or only some are there — then creates the tag
-at `commit-hash` and the release, and the run ends green so registration follows as usual.
+at `commit-hash` and the release, and the run ends green so registration follows as usual. The routed publications are built from source by that run, from the same commit, not taken from the run that died.
+
+**The run trusts `commit-hash`.** Nothing compares it with the commit the earlier run built; it is the commit the dispatch names for that version, and the tag goes there. A re-dispatch of the same version with another commit would tag, release and register code that was never published to Central.
 
 Re-dispatch **only once Central serves every artifact** of the version. Before that the preflight
 sees the version free or partly published and the run uploads it again, which Central refuses.
