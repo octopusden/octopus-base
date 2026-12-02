@@ -199,6 +199,30 @@ jobs:
         with:
           distribution: ${{ inputs.java-distribution }}
           java-version: ${{ inputs.java-version }}
+      # Autobuild runs Gradle out of our reach, so it gets Gradle's own retry only, not the
+      # rerun the other Gradle jobs have. A reusable workflow runs against the caller's
+      # checkout, so this repo's scripts are fetched.
+      - name: Resolve helper ref
+        id: helper-ref
+        env:
+          HELPER_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${HELPER_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error title=Cannot pin the Gradle helper::job.workflow_sha resolved to '${HELPER_SHA}', which is not a full commit SHA." >&2
+            exit 1
+          fi
+          echo "sha=${HELPER_SHA}" >> "$GITHUB_OUTPUT"
+      - name: Fetch Gradle helper
+        uses: actions/checkout@v4
+        with:
+          repository: octopusden/octopus-base
+          ref: ${{ steps.helper-ref.outputs.sha }}
+          path: .octopus-base-gradle
+          sparse-checkout: .github/scripts
+      - name: Raise Gradle download retries
+        shell: bash
+        run: bash .octopus-base-gradle/.github/scripts/gradle-download-retries.sh
       - name: Initialize CodeQL
         uses: github/codeql-action/init@v4
         with:
