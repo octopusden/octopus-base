@@ -30,7 +30,7 @@ REGISTRY_OVERRIDE="${REGISTRY_OVERRIDE:-}"
 fail() { echo "::error title=GitHub Packages check failed::$*"; exit 1; }
 
 [ -n "$ROUTED_FILE" ] && [ -s "$ROUTED_FILE" ] ||
-  fail "The preflight listed no publication routed to GitHub Packages at this version, so whether the earlier run published them is unknown. Nothing was published. Check the registry by hand and publish what is missing, or release the next version."
+  fail "The preflight listed no publication routed to GitHub Packages at this version, so whether the earlier run published them is unknown. Nothing was published. Check the registry by hand and publish what is missing, then re-dispatch this release. Until then the version stays published and unrecorded: finish it with .github/scripts/recover-release.sh from an octopus-base checkout (Release Pipeline, 'Recovering a published, unrecorded release')."
 [ -n "${GITHUB_OUTPUT:-}" ] || fail "No GITHUB_OUTPUT to report the result to."
 
 declare -a present=() absent=()
@@ -57,7 +57,7 @@ done < "$ROUTED_FILE"
 # A file holding only blank lines passes the -s test above and leaves both lists empty, which
 # the first branch below would read as "all present" — skipping a publish that nothing checked.
 if [ $(( ${#present[@]} + ${#absent[@]} )) -eq 0 ]; then
-  fail "The preflight listed no publication routed to GitHub Packages at this version, so whether the earlier run published them is unknown. Nothing was published. Check the registry by hand and publish what is missing, or release the next version."
+  fail "The preflight listed no publication routed to GitHub Packages at this version, so whether the earlier run published them is unknown. Nothing was published. Check the registry by hand and publish what is missing, then re-dispatch this release. Until then the version stays published and unrecorded: finish it with .github/scripts/recover-release.sh from an octopus-base checkout (Release Pipeline, 'Recovering a published, unrecorded release')."
 fi
 
 if [ "${#absent[@]}" -eq 0 ]; then
@@ -67,5 +67,5 @@ elif [ "${#present[@]}" -eq 0 ]; then
   echo "None of the routed publications is in GitHub Packages; publishing them."
   echo "missing=true" >> "$GITHUB_OUTPUT"
 else
-  fail "Only some routed publications are in GitHub Packages (present: ${present[*]}; missing: ${absent[*]}). Publishing all of them would fail on the ones that exist, since a version there is immutable. Publish the missing ones by hand, then re-run this release."
+  fail "Only some routed publications are in GitHub Packages (present: ${present[*]}; missing: ${absent[*]}). Publishing all of them would fail on the ones that exist, since a version there is immutable. Publish the missing ones by hand, then re-dispatch this release. Until then the version stays published and unrecorded: finish it with .github/scripts/recover-release.sh from an octopus-base checkout (Release Pipeline, 'Recovering a published, unrecorded release')."
 fi

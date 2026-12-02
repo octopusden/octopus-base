@@ -111,7 +111,7 @@ fail_resumable() {
       # it is simply re-dispatched (finish mode, central-preflight.sh), so that is the way out
       # once the deployment completes — but not before: until repo1 serves every coordinate, a
       # restart uploads again.
-      how="${how} The Portal forgets the deployment's components within hours, after which that fails; then, once Maven Central serves every artifact of ${BUILD_VERSION}, re-dispatch the release from the external system WITHOUT resume-deployment-id instead: a hybrid-flow release finishes without uploading (GitHub Packages, tag, release)."
+      how="${how} The Portal forgets the deployment's components within hours, after which that fails; then, once Maven Central serves every artifact of ${BUILD_VERSION}, re-dispatch the release from the external system WITHOUT resume-deployment-id instead: a hybrid-flow release finishes without uploading (GitHub Packages, tag, release). A public-flow release cannot finish that way; it needs .github/scripts/recover-release.sh."
       restart="Until Central serves every artifact, do not restart the release any other way: a new run uploads ${BUILD_VERSION} again and Central rejects it."
     fi
     echo "::error title=Resumable publish failure::$* ${how} ${restart}"

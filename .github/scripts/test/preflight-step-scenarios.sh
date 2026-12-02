@@ -197,6 +197,15 @@ for st in "Gradle build" "Gradle build docker image" "Log in to Docker Registry"
 done
 check_if "Check GitHub Packages before finishing" "steps\.preflight\.outputs\.mode == 'finish'" "the presence check runs only in finish mode"
 check_if "Publish to GitHub Packages" "mode != 'finish' \|\| steps\.ghp-presence\.outputs\.missing == 'true'" "finish mode publishes to GitHub Packages only what is missing"
+# Order matters as much as the conditions: a presence check placed after the publish leaves its
+# output empty when the publish is evaluated, so the routed publications would be skipped in a
+# green run. The preflight has to come before both for the same reason.
+pos() { grep -nxF "      - name: $1" "$wf" | head -1 | cut -d: -f1; }
+p_pre="$(pos 'Preflight — is this version already on Maven Central?')"
+p_chk="$(pos 'Check GitHub Packages before finishing')"; p_pub="$(pos 'Publish to GitHub Packages')"
+if [ -n "$p_pre" ] && [ -n "$p_chk" ] && [ -n "$p_pub" ] && [ "$p_pre" -lt "$p_chk" ] && [ "$p_chk" -lt "$p_pub" ]; then
+  echo "PASS  preflight, then the presence check, then the GitHub Packages publish"; pass=$((pass+1)); else
+  echo "FAIL  preflight, then the presence check, then the GitHub Packages publish (lines: ${p_pre:-?} ${p_chk:-?} ${p_pub:-?})"; fail=$((fail+1)); fi
 if grep -qE '^        id: preflight$' "$wf"; then echo "PASS  the preflight step has the id the conditions read"; pass=$((pass+1)); else
   echo "FAIL  the preflight step has the id the conditions read"; fail=$((fail+1)); fi
 
