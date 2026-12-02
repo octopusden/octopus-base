@@ -59,6 +59,8 @@ run() {
     EXPECT_VERSION="${VERSION:-2.0.105}" \
     TAG_STATE="${TAG_STATE:-no}" RELEASE_STATE="${RELEASE_STATE:-no}" \
     OCTOPUS_GITHUB_PACKAGES_PUBLICATIONS="${ROUTED:-}" \
+    FLOW_TYPE="${FLOW:-}" TAGS="${TAGS:-}" TAGS_STATE="${TAGS_STATE:-ok}" \
+    GITHUB_OUTPUT="${GH_OUTPUT-$STATE_DIR/github-output}" \
     "${BASH:-bash}" "$SCRIPT" >"$out" 2>&1
   rc=$?
 
@@ -77,6 +79,12 @@ run() {
   if [ -s "$STATE_DIR/calls.log" ] && grep -qv '^HEAD ' "$STATE_DIR/calls.log"; then
     ok=false; echo "  a repo1 request was not a HEAD:"; sed 's/^/    /' "$STATE_DIR/calls.log"
   fi
+  # The mode is the step's only output, and every scenario says whether it must be there:
+  # a finish that is announced but not handed over would run a full upload, and one handed
+  # over without being announced would skip the upload silently.
+  local mode=""
+  [ -f "$STATE_DIR/github-output" ] && mode="$(cat "$STATE_DIR/github-output")"
+  [ "$mode" = "${WANT_MODE:-}" ] || { ok=false; echo "  GITHUB_OUTPUT='$mode' expected='${WANT_MODE:-}'"; }
   if $ok; then echo "PASS  $name"; pass=$((pass+1)); else
     echo "FAIL  $name"; fail=$((fail+1)); sed 's/^/    | /' "$out"
   fi
@@ -158,6 +166,55 @@ DRY=true REPO1_CODES=200 TAG_STATE=yes RELEASE_STATE=yes \
 echo "-- no GitHub context -----------------------------------------------------"
 REPO='' REPO1_CODES=200 \
   run "still stops without a repository to ask about the tag" 1 "could not be determined"
+
+echo "-- finish mode: a re-dispatch completes a half-published release ----------"
+# The incident: the run uploaded, gave up waiting for the Portal, and skipped the tag, the
+# release and GitHub Packages. Re-dispatching the same version must finish it — and every
+# condition that makes finishing unsafe must keep today's stop.
+# Defaults only: a scenario overrides any of them by setting it in front of the call.
+env_finish() { FLOW="${FLOW:-hybrid}" REPO1_CODES="${REPO1_CODES:-200}" TAG_STATE="${TAG_STATE:-no}" RELEASE_STATE="${RELEASE_STATE:-no}" TAGS="${TAGS-v2.0.103 v2.0.104}" "$@"; }
+WANT_MODE=mode=finish env_finish \
+  run "finishes when published, untagged, unreleased and newest (hybrid)" 0 "::notice title=Finishing an earlier release::" "::error|RELEASE_PUBLISH_CLASS"
+WANT_MODE=mode=finish TAGS='' env_finish \
+  run "finishes the first release of a repository with no tags" 0 "Finishing an earlier release"
+TAGS='v2.0.105-rc1 vnext v10' env_finish \
+  run "ignores tags that are not plain numeric versions, compares 10 > 2 numerically" 1 "v10 has shipped since"
+WANT_MODE=mode=finish TAGS='v2.0.106-rc1 vnext release-2.1 v2.0.104' env_finish \
+  run "ignores tags that are not plain v-numeric versions" 0 "Finishing an earlier release"
+WANT_MODE=mode=finish TAGS='v2.0.99 v2.0.100' env_finish \
+  run "compares numerically, not as text (2.0.100 < 2.0.105)" 0 "Finishing an earlier release"
+WANT_MODE=mode=finish COORDS="$TWO_COORDS" REPO1_CODES="200 200" FLOW=hybrid TAG_STATE=no RELEASE_STATE=no \
+  run "finishes only after every coordinate answers present" 0 "all 2 coordinate"
+FLOW=public REPO1_CODES=200 TAG_STATE=no RELEASE_STATE=no \
+  run "does not finish the public flow: the built commit is not known" 1 "cannot finish it, because this is not a hybrid-flow release"
+TAG_STATE=yes env_finish \
+  run "does not finish when the tag already exists" 1 "cannot finish it, because part of it is already recorded"
+RELEASE_STATE=yes env_finish \
+  run "does not finish when the release already exists" 1 "cannot finish it, because part of it is already recorded"
+TAG_STATE=yes RELEASE_STATE=yes env_finish \
+  run "does not finish a version that is fully recorded" 1 "Version already released" "Finishing"
+TAG_STATE=fail env_finish \
+  run "does not finish when the recorded state is unknown" 1 "could not be determined" "Finishing"
+TAGS='v2.0.104 v2.0.106' env_finish \
+  run "does not finish when a newer version has shipped (release-log order)" 1 "v2.0.106 has shipped since.*top of octopus-release-log"
+TAGS='v2.1.0' env_finish \
+  run "a newer minor counts as newer" 1 "v2.1.0 has shipped since"
+TAGS='v3' env_finish \
+  run "a newer major with fewer parts counts as newer" 1 "v3 has shipped since"
+TAGS_STATE=fail env_finish \
+  run "does not finish when the tags cannot be listed" 1 "tags could not be listed"
+VERSION=2.0.105-hotfix COORDS=org.octopusden.octopus:client env_finish \
+  run "does not finish a version it cannot order" 1 "not a plain numeric version"
+GH_OUTPUT='' env_finish \
+  run "does not finish when the mode cannot be handed to the workflow" 1 "no writable GITHUB_OUTPUT"
+GH_OUTPUT=/nonexistent/dir/out env_finish \
+  run "does not finish when the output file cannot be written" 1 "no writable GITHUB_OUTPUT"
+DRY=true env_finish \
+  run "dry run says it would finish, and hands over no mode" 0 "Would finish an earlier release" "::error"
+REPO1_CODES="404" FLOW=hybrid TAG_STATE=no RELEASE_STATE=no \
+  run "a free version is an ordinary release, not a finish" 0 "the version is free" "Finishing"
+COORDS="$TWO_COORDS" REPO1_CODES="200 404" FLOW=hybrid TAG_STATE=no RELEASE_STATE=no \
+  run "a partial overlap is not a finish" 0 "partially on Maven Central" "Finishing"
 
 echo "-- a release that also routes to GitHub Packages --------------------------"
 # recover-release.sh finishes Central's record only; the routed publications are a ledger it
