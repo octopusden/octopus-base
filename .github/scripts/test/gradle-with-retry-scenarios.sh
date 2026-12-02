@@ -124,16 +124,16 @@ EXPECT_ARGV='^qualityCoverage --no-daemon --stacktrace -x :ft:test$' \
 run "the caller's arguments reach Gradle as separate words, in order" 0 1 'BUILD SUCCESSFUL'
 
 ATTEMPT_SCRIPT='0 BUILD SUCCESSFUL' \
-EXPECT_PROPS=$'\nsystemProp.org.gradle.internal.repository.max.retries=5\nsystemProp.org.gradle.internal.repository.initial.backoff=2000' \
+EXPECT_PROPS=$'\nsystemProp.org.gradle.internal.repository.max.tentatives=5\nsystemProp.org.gradle.internal.repository.initial.backoff=2000' \
 run "Gradle's own retry is raised in the Gradle user home" 0 1 'BUILD SUCCESSFUL'
 
 EXISTING_PROPS='org.gradle.caching=true' ATTEMPT_SCRIPT='0 BUILD SUCCESSFUL' \
-EXPECT_PROPS=$'org.gradle.caching=true\nsystemProp.org.gradle.internal.repository.max.retries=5\nsystemProp.org.gradle.internal.repository.initial.backoff=2000' \
+EXPECT_PROPS=$'org.gradle.caching=true\nsystemProp.org.gradle.internal.repository.max.tentatives=5\nsystemProp.org.gradle.internal.repository.initial.backoff=2000' \
 run "an existing gradle.properties without a final newline keeps its last key intact" 0 1 'BUILD SUCCESSFUL'
 
-EXISTING_PROPS=$'systemProp.org.gradle.internal.repository.max.retries=9\n' ATTEMPT_SCRIPT='0 BUILD SUCCESSFUL' \
-EXPECT_PROPS='systemProp.org.gradle.internal.repository.max.retries=9' \
-run "a retry count already set is left alone" 0 1 'BUILD SUCCESSFUL'
+EXISTING_PROPS=$'systemProp.org.gradle.internal.repository.max.tentatives=9\n' ATTEMPT_SCRIPT='0 BUILD SUCCESSFUL' \
+EXPECT_PROPS='systemProp.org.gradle.internal.repository.max.tentatives=9' \
+run "an attempt count already set is left alone" 0 1 'BUILD SUCCESSFUL'
 
 echo
 echo "passed: $pass, failed: $fail"
