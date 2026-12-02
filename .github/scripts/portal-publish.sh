@@ -99,13 +99,22 @@ fail_resumable() {
   classify resumable false
   if [ -n "$DID" ]; then
     echo "RELEASE_PUBLISH_RESUME_DEPLOYMENT_ID=$DID"
-    local how
+    local how restart="Do not restart the release from the external system that dispatched it: a new run uploads ${BUILD_VERSION} again and Central rejects it."
     if [ "$RELEASE_FLOW" = "maven" ]; then
       how="Use \"Re-run failed jobs\" on this run: the Finish publication job does not upload, it re-checks deployment ${DID}."
     else
       how="Re-dispatch with resume-deployment-id=${DID} — a plain re-run would upload ${BUILD_VERSION} a second time."
     fi
-    echo "::error title=Resumable publish failure::$* ${how} Do not restart the release from the external system that dispatched it: a new run uploads ${BUILD_VERSION} again and Central rejects it."
+    if [ "$RELEASE_FLOW" = "gradle" ]; then
+      # The Portal keeps a deployment's component list for hours only (octopus-base#263), after
+      # which a resume fails. The Gradle release finishes a version Central already serves when
+      # it is simply re-dispatched (finish mode, central-preflight.sh), so that is the way out
+      # once the deployment completes — but not before: until repo1 serves every coordinate, a
+      # restart uploads again.
+      how="${how} The Portal forgets the deployment's components within hours, after which that fails; then, once Maven Central serves every artifact of ${BUILD_VERSION}, re-dispatch the release from the external system WITHOUT resume-deployment-id instead: a hybrid-flow release finishes without uploading (GitHub Packages, tag, release)."
+      restart="Until Central serves every artifact, do not restart the release any other way: a new run uploads ${BUILD_VERSION} again and Central rejects it."
+    fi
+    echo "::error title=Resumable publish failure::$* ${how} ${restart}"
   else
     echo "::error title=Resumable publish failure::$* The artifacts are staged but no Portal deployment id is known yet. Do NOT plainly re-run (that uploads ${BUILD_VERSION} again): look it up with the compat key above via GET ${HOST}/manual/search/repositories?ip=any (Bearer auth) and re-dispatch with resume-deployment-id, or drop that staging repository first."
   fi

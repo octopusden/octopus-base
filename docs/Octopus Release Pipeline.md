@@ -227,11 +227,17 @@ start publishing to the wrong registry. Covered by
 |---|---|
 | Central preflight | `publish-to-nexus` and no `resume-deployment-id` |
 | Validate publication routing | `github-packages-publications` non-blank — **nothing else** |
-| Publication guard | `publish-to-nexus` and no `resume-deployment-id` — **including dry-run** |
-| Central checksum check | `publish-to-nexus` and no `resume-deployment-id` — **including dry-run** |
-| Publish to Sonatype | not dry-run, `publish-to-nexus`, no `resume-deployment-id` |
-| Publish via Central Portal | not dry-run and `publish-to-nexus` |
-| Publish to GitHub Packages | not dry-run and `github-packages-publications` non-blank |
+| Gradle build, docker build and push | not finish mode |
+| Publication guard | `publish-to-nexus`, no `resume-deployment-id`, not finish mode — **including dry-run** |
+| Central checksum check | `publish-to-nexus`, no `resume-deployment-id`, not finish mode — **including dry-run** |
+| Publish to Sonatype | not dry-run, `publish-to-nexus`, no `resume-deployment-id`, not finish mode |
+| Publish via Central Portal | not dry-run, `publish-to-nexus`, not finish mode |
+| Check GitHub Packages before finishing | finish mode and `github-packages-publications` non-blank |
+| Publish to GitHub Packages | not dry-run and `github-packages-publications` non-blank — in finish mode only when that check found the publications missing |
+
+*Finish mode* is set by the preflight; see
+[Finishing a half-published release](#finishing-a-half-published-release). It is never set in a
+dry run.
 
 So `publish-to-nexus: false` with a non-blank `github-packages-publications` makes GitHub Packages
 a repository's **only** Maven target. That combination is also why the validation step is gated on
@@ -280,7 +286,8 @@ breaks is by quietly doing nothing rather than by going red:
 | File | Does |
 |---|---|
 | `central-preflight-step.sh` | Runs the listing under a **300s** ceiling, passing `-Pnexus=true` and the version properties so the set matches what the real upload sends, then hands the result over. |
-| `list-publications.init.gradle` | Produces the coordinates from Gradle's publication model at *configuration* time — no compilation — and filters them to the release version. Leaves out the publications named in `github-packages-publications`, which never reach Central, and names each one with its selector in the step's output; the filter is per publication, so a coordinate that a Central publication still uploads stays listed. The filter applies only when the routing step would accept the whole list: one entry it would reject — unparseable, an unknown project or publication, or a project without a `GitHubPackages` repository — switches it off for every entry, with a *Routing list not applied* warning. Ignoring just that entry would let the valid ones drop their publications, and the coordinates left over could all be on Central, so a typo would surface as "already published" instead of at `Validate publication routing`. |
+| `list-publications.init.gradle` | Produces the coordinates from Gradle's publication model at *configuration* time — no compilation — and filters them to the release version. Leaves out the publications named in `github-packages-publications`, which never reach Central, and names each one with its selector in the step's output; the filter is per publication, so a coordinate that a Central publication still uploads stays listed. The filter applies only when the routing step would accept the whole list: one entry it would reject — unparseable, an unknown project or publication, or a project without a `GitHubPackages` repository — switches it off for every entry, with a *Routing list not applied* warning. Ignoring just that entry would let the valid ones drop their publications, and the coordinates left over could all be on Central, so a typo would surface as "already published" instead of at `Validate publication routing`. The routed publications at the release version go to a second file with their declared repository URL, which finish mode reads; with the filter off it stays empty, and finish mode's GitHub Packages check then refuses rather than guesses. |
+| `github-packages-presence.sh` | Finish mode only: asks GitHub Packages, with the publish step's registry and token, whether the routed publications are there. Publish when none is, skip when all are, fail on anything else. |
 | `central-preflight.sh` | HEADs each coordinate on repo1 within a **90s** budget for the sweep as a whole, and decides. |
 
 The listing is essentially the whole cost: on the canary the repo1 sweep measured **0.09s** and
@@ -624,8 +631,8 @@ Packages rows at the end.
 |---|:---:|:---:|:---:|:---:|---|
 | Guard rejects the upload | — | — | — | — | Nothing left on Central, in git or in the log. But a `docker-image` release has already pushed its image by this point — the push runs before the guard — and nothing cleans that up (#190). Fix and re-dispatch. |
 | Portal validation rejects the deployment | — | — | — | — | Yes, but a staging repository and a `FAILED` deployment remain on the Portal side. A `FAILED` deployment can be neither published nor resumed — fix the cause and re-dispatch. |
-| Version already on Central | published earlier | varies | varies | varies | Caught by the preflight **before the build**, and the error names which of the two situations it is — or says the recorded state could not be determined. Nothing is built, so this run leaves nothing behind and the earlier release's artifacts are untouched; what varies is whether that release was recorded. If the tag or the GitHub release is missing, run `recover-release.sh` (below). Otherwise release the next version — after checking `octopus-release-log` for the published version, because a tag and a release do not prove it was registered (see *Registration*). |
-| `PUBLISH_DEADLINE` expires while `PUBLISHING` and repo1 lacks a required file (pom, jar, sources or javadoc, or an `.asc`) | **yes, later** | no | no | no | Maven flow: yes, **Re-run failed jobs** on the same run. Gradle flow: re-dispatch with `resume-deployment-id`. Otherwise published, unrecorded. |
+| Version already on Central | published earlier | varies | varies | varies | Caught by the preflight **before the build**. If it is a hybrid-flow release with neither tag nor release, and no newer version is tagged, the run **finishes** it instead — see [Finishing a half-published release](#finishing-a-half-published-release). Otherwise the error names which of the two situations it is — or says the recorded state could not be determined. Nothing is built, so this run leaves nothing behind and the earlier release's artifacts are untouched; what varies is whether that release was recorded. If the tag or the GitHub release is missing, run `recover-release.sh` (below). Otherwise release the next version — after checking `octopus-release-log` for the published version, because a tag and a release do not prove it was registered (see *Registration*). |
+| `PUBLISH_DEADLINE` expires while `PUBLISHING` and repo1 lacks a required file (pom, jar, sources or javadoc, or an `.asc`) | **yes, later** | no | no | no | Maven flow: yes, **Re-run failed jobs** on the same run. Gradle flow: re-dispatch with `resume-deployment-id` while the Portal still lists the deployment's components (hours); once Central serves every artifact, a **plain re-dispatch** of a hybrid-flow release finishes it — see [Finishing a half-published release](#finishing-a-half-published-release). Otherwise published, unrecorded. |
 | Run dies after the upload for any other reason | **yes** | no | no | no | **No.** Same state. |
 | Tag created, release creation fails | yes | yes | no | no | Partly — re-run the failed job; it adopts the tag. |
 | Registration fails | yes | yes | yes | no | No. `recover-release.sh` writes the entry; it leaves the tag and release alone. |
@@ -786,13 +793,44 @@ Keep `packages: write` in the example regardless: the same job still needs it fo
   through a local `uses:` path, so its version is whatever ships in the pinned `octopus-base`
   commit.
 
+## Finishing a half-published release
+
+The commonest way to reach a published, unrecorded release is a Portal timeout: the run uploads,
+gives up waiting while the deployment is still `PUBLISHING`, and skips GitHub Packages, the tag
+and the release — so registration never happens either. Central completes the deployment by
+itself. A resume can finish that only while the Portal still lists the deployment's components,
+which it stops doing within hours (octopus-base#263).
+
+So the Central preflight finishes it when the same version is simply **re-dispatched**. When every
+Central coordinate is already on repo1 it switches the run to *finish mode* if all of these hold —
+otherwise it stops as before and says which one failed:
+
+| condition | why |
+|---|---|
+| `flow-type: hybrid` | the checkout is pinned by `commit-hash`, which the re-dispatch carries again, so the tag lands on the commit that was built. The public flow re-resolves the branch. |
+| neither the tag nor the GitHub release exists | that is what a run which died before tagging leaves. A tag without a release is a different state, which old versions of real repositories are in, with its own remedy (re-run the failed tagging job). |
+| no `v*` tag newer than this version | registration prepends to `octopus-release-log`, and release post-processing reads the first line. Finishing an older version would put it on top; `recover-release.sh` inserts it in order instead. |
+| not a dry run, and the step output could be written | a run that could not skip the upload would only be refused by Central. |
+
+In finish mode the run builds and uploads nothing: the Gradle build, the docker build and push
+(the image was pushed before the upload, by the run that died), the guard, the checksum check,
+Sonatype and the Portal are skipped. It publishes the routed GitHub Packages publications if they
+are missing — asking the registry first, because a version there cannot be published twice, and
+failing rather than guessing if it does not answer or only some are there — then creates the tag
+at `commit-hash` and the release, and the run ends green so registration follows as usual.
+
+Re-dispatch **only once Central serves every artifact** of the version. Before that the preflight
+sees the version free or partly published and the run uploads it again, which Central refuses.
+`resume-deployment-id` must be left empty: it skips the preflight, and with it finish mode.
+
 ## Recovering a published, unrecorded release
 
 The state this fixes: Maven Central holds the version, and one or more of the tag, the GitHub
 Release and the `octopus-release-log` entry is missing. The next release computes the same version
 and is refused with `already exists`, so the component cannot release again until the record is
-completed. Four components have reached it (#189). It is **not** repaired by re-dispatching the
-release: Central refuses a coordinate that exists, and a re-dispatch cannot change that.
+completed. Four components have reached it (#189). Re-dispatching repairs it only in the case
+[above](#finishing-a-half-published-release); everywhere else Central refuses a coordinate that
+exists, and a re-dispatch cannot change that.
 
 Run it from an `octopus-base` checkout, ideally on a released tag with a clean worktree. Nothing
 in the record says which version of the script ran — it leaves no run in Actions, and the

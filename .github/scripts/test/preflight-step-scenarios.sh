@@ -52,16 +52,20 @@ run() {
   local out="$STATE_DIR/out.txt" rc ok=true
   ( cd "$ws" && PATH="$here/preflight:$PATH" env "${envs[@]}" \
       LISTING_TIMEOUT="${TIMEOUT:-300}" \
-      DRY_RUN=false GITHUB_REPOSITORY= \
+      DRY_RUN=false GITHUB_REPOSITORY="${REPO:-}" \
       REPO1_CODES="${REPO1_CODES:-404}" \
       EXPECT_COORDS="${EXPECT_COORDS:-org.octopusden.octopus:client}" \
       EXPECT_VERSION="${VERSION:-2.0.105}" \
+      FLOW_TYPE="${FLOW:-}" TAG_STATE="${TAG_STATE:-no}" RELEASE_STATE="${RELEASE_STATE:-no}" TAGS="${TAGS:-}" \
+      GITHUB_OUTPUT="$STATE_DIR/github-output" \
       bash "$scripts/central-preflight-step.sh" ) >"$out" 2>&1
   rc=$?
 
   [ "$rc" = "$erc" ] || { ok=false; echo "  rc=$rc expected=$erc"; }
   [ -n "$want" ] && ! grep -qE "$want" "$out" && { ok=false; echo "  missing: $want"; }
   [ -n "$nowant" ] && grep -qE "$nowant" "$out" && { ok=false; echo "  unexpected: $nowant"; }
+  local mode=""; [ -f "$STATE_DIR/github-output" ] && mode="$(cat "$STATE_DIR/github-output")"
+  [ "$mode" = "${WANT_MODE:-}" ] || { ok=false; echo "  GITHUB_OUTPUT='$mode' expected='${WANT_MODE:-}'"; }
   if $ok; then echo "PASS  $name"; pass=$((pass+1)); else
     echo "FAIL  $name"; fail=$((fail+1)); sed 's/^/    | /' "$out"
   fi
@@ -161,6 +165,40 @@ GRADLEW="$REJECTED" REPO1_CODES=404 \
   run "an unapplied routing list never stops the release by itself" 0 "the version is free" "::error"
 GRADLEW="$ROUTED" REPO1_CODES=404 \
   run "a routing list that applies raises no routing warning" 0 "" "Routing list not applied"
+
+echo "-- finish mode reaches the workflow ---------------------------------------"
+# The decision is central-preflight.sh's; what this step owes it is the plumbing — the flow
+# type in, the step's output file through, and the routed list where the finishing step reads it.
+WANT_MODE=mode=finish REPO=octopusden/x FLOW=hybrid GRADLEW="$WRITES_ONE" REPO1_CODES=200 \
+  run "hands finish mode to the workflow" 0 "Finishing an earlier release" "::error"
+REPO=octopusden/x FLOW=public GRADLEW="$WRITES_ONE" REPO1_CODES=200 \
+  run "the flow type reaches the decision" 1 "not a hybrid-flow release"
+GRADLEW='[ "$OCTOPUS_ROUTED_FILE" = "$RUNNER_TEMP/routed-publications.txt" ] || { echo "routed file at: ${OCTOPUS_ROUTED_FILE:-unset}"; exit 3; }
+printf "org.octopusden.octopus:client\n" > "$OCTOPUS_COORDS_FILE"' REPO1_CODES=404 \
+  run "the listing writes the routed list where finishing reads it" 0 "the version is free" "routed file at"
+
+echo "-- finish mode skips every step that builds or uploads -------------------"
+# No canary reaches finish mode (a dry run never sets it), so the step conditions are pinned
+# against the workflow file: a step that forgets the guard uploads a version Central already
+# holds, or rebuilds and re-pushes an image, on exactly the run meant to avoid both.
+wf="$here/../../workflows/common-java-gradle-release.yml"
+step_if() { # <step name> -> its `if:` line
+  awk -v n="      - name: $1" '$0 == n { f = 1; next } f && /^      - name:/ { exit } f && /^        if:/ { print; exit }' "$wf"
+}
+check_if() { # <step name> <must-match ERE> <label>
+  local line; line="$(step_if "$1")"
+  if [ -n "$line" ] && grep -qE -- "$2" <<<"$line"; then echo "PASS  $3"; pass=$((pass+1)); else
+    echo "FAIL  $3"; fail=$((fail+1)); echo "    | ${line:-<no if: found for step '$1'>}"; fi
+}
+for st in "Gradle build" "Gradle build docker image" "Log in to Docker Registry" "Push to docker registry" \
+          "Guard against publishing fat jars to Maven Central" "Check Central checksum files" \
+          "Prepare staging-profile init script" "Publish to Sonatype Nexus" "Publish deployment via Central Portal"; do
+  check_if "$st" "steps\.preflight\.outputs\.mode != 'finish'" "finish mode skips: $st"
+done
+check_if "Check GitHub Packages before finishing" "steps\.preflight\.outputs\.mode == 'finish'" "the presence check runs only in finish mode"
+check_if "Publish to GitHub Packages" "mode != 'finish' \|\| steps\.ghp-presence\.outputs\.missing == 'true'" "finish mode publishes to GitHub Packages only what is missing"
+if grep -qE '^        id: preflight$' "$wf"; then echo "PASS  the preflight step has the id the conditions read"; pass=$((pass+1)); else
+  echo "FAIL  the preflight step has the id the conditions read"; fail=$((fail+1)); fi
 
 echo
 echo "passed=$pass failed=$fail"

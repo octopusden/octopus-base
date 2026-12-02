@@ -133,6 +133,9 @@ RESUME_ID=dep-42 NO_LOG=1 STATUS_STATES="PUBLISHING" REPO1_CODES=404 \
   "Re-dispatch with resume-deployment-id=dep-42.*Do not restart the release from the external system" "Re-run failed jobs"
 FLOW=gradle RESUME_ID=dep-42 NO_LOG=1 STATUS_STATES="PUBLISHING" REPO1_CODES=404 \
   run "RELEASE_FLOW=gradle: resume-deployment-id" 1 "Re-dispatch with resume-deployment-id=dep-42" "Re-run failed jobs"
+FLOW=gradle RESUME_ID=dep-42 NO_LOG=1 STATUS_STATES="PUBLISHING" REPO1_CODES=404 \
+  run "RELEASE_FLOW=gradle: once Central serves it, re-dispatch without the resume id" 1 \
+  "WITHOUT resume-deployment-id.*finishes without uploading.*Until Central serves every artifact, do not restart" "Do not restart the release from the external system"
 
 echo "-- resume, namespaces and staging bookkeeping ----------------------------"
 RESUME_ID=dep-42 NO_LOG=1 STATUS_STATES="VALIDATED PUBLISHED" PUBLISH_CODES=204 REPO1_CODES=200 \
