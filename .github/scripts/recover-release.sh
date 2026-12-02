@@ -58,9 +58,11 @@ Plans by default and writes nothing. --apply re-reads every fact and then writes
   coordinates  what the publish sent, as group:artifact. The failed run's log names them: the
                Central preflight block "Publications this release would publish" for a Gradle
                release, the "Uploading to" lines of `mvn deploy` for a Maven one, and the
-               "Deployment coordinates" block for octopus-base's own release. Leave out anything
-               named in github-packages-publications: it never reaches Central, and a release
-               workflow older than the fix that drops it still prints it in that block.
+               "Deployment coordinates" block for octopus-base's own release. A release workflow
+               older than the fix that drops publications routed to GitHub Packages still
+               prints their coordinates there. Leave one out only when NO Central publication
+               uses it: a routed fat jar can share its group:artifact with a thin jar that does
+               go to Central, and that coordinate must stay.
 EOF
   exit 2
 }
