@@ -129,8 +129,8 @@ FLOW=maven RESUME_ID=dep-42 NO_LOG=1 STATUS_STATES="PUBLISHING" REPO1_CODES=404 
   run "maven: Re-run failed jobs, and do not restart from the external CI" 1 \
   "Re-run failed jobs.*Do not restart the release from the external system" "resume-deployment-id"
 RESUME_ID=dep-42 NO_LOG=1 STATUS_STATES="PUBLISHING" REPO1_CODES=404 \
-  run "RELEASE_FLOW unset: resume-deployment-id, and do not restart from the external CI" 1 \
-  "Re-dispatch with resume-deployment-id=dep-42.*Do not restart the release from the external system" "Re-run failed jobs"
+  run "RELEASE_FLOW unset is the Gradle flow: resume id, then a plain re-dispatch once Central serves it" 1 \
+  "Re-dispatch with resume-deployment-id=dep-42.*WITHOUT resume-deployment-id.*Until Central serves every artifact, do not restart" "Re-run failed jobs"
 FLOW=gradle RESUME_ID=dep-42 NO_LOG=1 STATUS_STATES="PUBLISHING" REPO1_CODES=404 \
   run "RELEASE_FLOW=gradle: resume-deployment-id" 1 "Re-dispatch with resume-deployment-id=dep-42" "Re-run failed jobs"
 FLOW=gradle RESUME_ID=dep-42 NO_LOG=1 STATUS_STATES="PUBLISHING" REPO1_CODES=404 \
