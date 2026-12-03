@@ -67,7 +67,8 @@ Use standard HTTP status codes to indicate the result of the request:
 - **401 Unauthorized**: Authentication is required or failed.
 - **403 Forbidden**: The client does not have permission.
 - **404 Not Found**: Resource not found.
-- **415 Unsupported Media Type**: The request body's media type is not supported.
+- **405 Method Not Allowed**: The resource does not support the method; the `Allow` header lists those it does.
+- **415 Unsupported Media Type**: The request body's media type is missing or not supported.
 - **422 Unprocessable Content**: The request body is well-formed but cannot be processed.
 - **500 Internal Server Error**: Server error.
 
@@ -111,8 +112,7 @@ When search criteria are too complex for query parameters, send them in the requ
 the `QUERY` method ([RFC 10008](https://www.rfc-editor.org/rfc/rfc10008.html)) where the service
 supports it: like `GET`, a `QUERY` request is safe and idempotent, so clients and proxies may retry
 it, and its response may be cached with the request body as part of the cache key. `POST` carries
-the same search for clients that cannot send `QUERY`. Both are only for requests that ask for no
-change of state.
+the same search for clients and services that cannot use `QUERY`.
 
 **Example**:
 ```http
@@ -130,14 +130,19 @@ Content-Type: application/json
 
 **Rules**:
 - Every search endpoint accepts `POST` on the same path, with the same body and response.
-  Services whose framework can serve `QUERY` accept it there as well. Neither variant has side
-  effects.
-- The request must carry a `Content-Type`. Reject a missing one, or one that does not match the
-  body, with **400 Bad Request**; never guess the type from the body. Reject an unsupported one
-  with **415 Unsupported Media Type**, and a well-formed query the server cannot process with
-  **422 Unprocessable Content**.
-- Send the `Accept-Query` header, listing the accepted query formats, on every `QUERY` response,
-  including 415 (e.g. `Accept-Query: application/json`).
+  Services whose framework can serve `QUERY` accept it there as well. Both variants are safe
+  ([RFC 9110 §9.2.1](https://www.rfc-editor.org/rfc/rfc9110.html#section-9.2.1)): they ask for no
+  change of state. Logging, metrics, or storing the query or its result for a later `GET` are
+  allowed.
+- The request must carry a `Content-Type`; never guess the type from the body. Reject a missing
+  one with **400 Bad Request** or **415 Unsupported Media Type**, one that does not match the body
+  with **400**, and an unsupported one with **415**. For a well-formed query the server cannot
+  process, prefer **422 Unprocessable Content**; **400** is accepted.
+- An endpoint that serves `QUERY` sends the `Accept-Query` header, listing the accepted query
+  formats, on its `QUERY`, `POST` and `OPTIONS` responses, including 415
+  (e.g. `Accept-Query: application/json`). Clients learn from it that `QUERY` is available.
+- A service that does not serve `QUERY` on a path answers it with **405 Method Not Allowed** and an
+  `Allow` header. A client that gets 405 or 501 for `QUERY` sends the same search as `POST`.
 - A cross-origin `QUERY` needs a CORS preflight: allow `QUERY` in `Access-Control-Allow-Methods`
   and `Content-Type` in `Access-Control-Allow-Headers`.
 - Operations that change state never use `QUERY`; choose their method per
