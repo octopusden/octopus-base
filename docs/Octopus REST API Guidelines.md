@@ -158,5 +158,5 @@ For resources that belong to a parent entity (like versions of a component), the
 REST APIs should be stateless, meaning each request from the client to the server must contain all the necessary information to understand and complete the request. The server should not store client context.
 
 ### 3.2 Idempotency
-Ensure that certain HTTP methods (like PUT, DELETE, GET, and QUERY) are idempotent, meaning calling them multiple times with the same parameters should produce the same result.
+Ensure that certain HTTP methods (like PUT, DELETE, GET, and QUERY) are idempotent: repeating the same request has the same intended effect on server state as sending it once ([RFC 9110 §9.2.2](https://www.rfc-editor.org/rfc/rfc9110.html#section-9.2.2)). Responses may still differ when the underlying data changes.
 
