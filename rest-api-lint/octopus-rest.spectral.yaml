@@ -1,0 +1,61 @@
+# Spectral ruleset for docs/Octopus REST API Guidelines.md.
+# Each rule names the guideline section it checks. Run against a service's OpenAPI document:
+#   npx @stoplight/spectral-cli@6.17.1 lint --ruleset octopus-rest.spectral.yaml openapi.json
+rules:
+  octopus-base-path:
+    description: "1.1: paths start with /rest/api/{api-version}/"
+    severity: warn
+    given: $.paths
+    then:
+      field: "@key"
+      function: pattern
+      functionOptions:
+        match: "^/rest/api/\\d+/"
+
+  octopus-plural-collection:
+    description: "1.4: a segment followed by an {id} names a collection and is plural"
+    message: "{{property}}: the segment before a path parameter should be a plural noun"
+    severity: info
+    given: $.paths
+    then:
+      field: "@key"
+      function: pattern
+      functionOptions:
+        notMatch: "/[a-z0-9-]*[^s/{}]/\\{"
+
+  octopus-camel-case-properties:
+    description: "1.8: JSON field names are camelCase"
+    severity: warn
+    given: $.components.schemas..properties[*]~
+    then:
+      function: casing
+      functionOptions:
+        type: camel
+
+  octopus-error-body:
+    description: "1.7: error responses use the {error: {code, message}} body"
+    severity: warn
+    given: $.paths[*][*].responses[?(@property.match(/^[45]/))].content[*].schema
+    then:
+      field: properties.error
+      function: truthy
+
+  octopus-search-use-query:
+    description: "2.1: read-only search uses QUERY; POST stays only as a fallback"
+    message: "A read-only search should be offered as QUERY (POST only as a fallback)"
+    severity: info
+    given: $.paths[?(@property.match(/\/(search|query|filter|find|lookup|preview)$/))].post
+    then:
+      function: falsy
+
+  octopus-query-contract:
+    description: "2.1: QUERY requires a body and documents 415 and 422"
+    severity: error
+    given: $.paths[*].query
+    then:
+      - field: requestBody.required
+        function: truthy
+      - field: responses.415
+        function: truthy
+      - field: responses.422
+        function: truthy

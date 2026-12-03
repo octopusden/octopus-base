@@ -1,0 +1,42 @@
+openapi: 3.2.0
+info: {title: good, version: "1"}
+paths:
+  /rest/api/3/components/{componentName}:
+    get:
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Component"}
+        "404":
+          description: not found
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ErrorResponse"}
+  /rest/api/3/artifacts/search:
+    query:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object}
+      responses:
+        "200": {description: ok}
+        "415": {description: unsupported query format}
+        "422": {description: query cannot be processed}
+components:
+  schemas:
+    Component:
+      type: object
+      properties:
+        componentOwner: {type: string}
+        releasesInDefaultBranch: {type: boolean}
+    ErrorResponse:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code: {type: integer}
+            message: {type: string}
