@@ -12,7 +12,7 @@
     7. [Handle Errors Gracefully](#handle-errors-gracefully)
     8. [Use JSON for Responses](#use-json-for-responses)
 2. [Specific Cases](#specific-cases)
-    1. [Use POST for Complex Search Operations](#use-post-for-complex-search-operations)
+    1. [Use QUERY for Complex Search Operations](#use-query-for-complex-search-operations)
     2. [Sub-Resources and Actions](#sub-resources-and-actions)
 3. [REST Operations Attributes](#rest-operations-attributes)
     1. [Statelessness](#statelessness)
@@ -42,6 +42,7 @@ Each HTTP method corresponds to a specific type of action:
 - **PUT**: Update an existing resource (e.g., update user details).
 - **PATCH**: Partially update a resource (e.g., update only a specific field).
 - **DELETE**: Remove a resource (e.g., delete a user).
+- **QUERY**: Retrieve data selected by criteria sent in the request body (see [2.1](#use-query-for-complex-search-operations)).
 
 ### 1.4 Use Plural Nouns for Resource Names
 Plural nouns are more intuitive for resources that represent collections.
@@ -103,21 +104,37 @@ Use camelCase for field names in JSON.
 
 ## 2. Specific Cases
 
-### 2.1 Use POST for Complex Search Operations
-Use POST when queries involve sending complex data that doesn't fit neatly into query parameters, such as extensive search criteria or bulk operations.
+### 2.1 Use QUERY for Complex Search Operations
+When search criteria are too complex for query parameters, send them in the request body with the
+`QUERY` method ([RFC 10008](https://www.rfc-editor.org/rfc/rfc10008.html)). Like `GET`, a `QUERY`
+request is safe and idempotent: clients and proxies may retry it, and its response may be cached.
+Use it only for operations that change nothing on the server.
 
 **Example**:
 ```http
-POST /artifacts/search 
+QUERY /rest/api/3/artifacts/search
+Content-Type: application/json
 ```
 
 **JSON Body**:
 ```json
-{ 
-    "repositoryType": "DEBIAN", 
+{
+    "repositoryType": "DEBIAN",
     "deb": "pool/s/some-app/some-app_0.1.2-3_amd64.deb"
 }
 ```
+
+**Rules**:
+- The request must carry a `Content-Type`. Reject a missing or inconsistent one with
+  **400 Bad Request**, an unsupported one with **415 Unsupported Media Type**, and a well-formed
+  query the server cannot process with **422 Unprocessable Content**.
+- Advertise the accepted query formats with the `Accept-Query` response header
+  (e.g. `Accept-Query: application/json`).
+- Browsers send a CORS preflight before every cross-origin `QUERY`; endpoints called from a web UI
+  must answer it.
+- Expose the same operation as `POST` on the same path while any client or proxy on the path
+  cannot send `QUERY`. The `POST` variant must stay free of side effects too.
+- Operations that change state, such as bulk updates, use `POST`, never `QUERY`.
 
 ### 2.2 Sub-Resources and Actions
 
@@ -134,5 +151,5 @@ For resources that belong to a parent entity (like versions of a component), the
 REST APIs should be stateless, meaning each request from the client to the server must contain all the necessary information to understand and complete the request. The server should not store client context.
 
 ### 3.2 Idempotency
-Ensure that certain HTTP methods (like PUT, DELETE, and GET) are idempotent, meaning calling them multiple times with the same parameters should produce the same result.
+Ensure that certain HTTP methods (like PUT, DELETE, GET, and QUERY) are idempotent, meaning calling them multiple times with the same parameters should produce the same result.
 
