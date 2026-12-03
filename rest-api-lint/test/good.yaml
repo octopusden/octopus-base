@@ -9,23 +9,52 @@ paths:
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Component"}
-        "404":
-          description: not found
+        "404": {$ref: "#/components/responses/Error"}
+        default: {$ref: "#/components/responses/Error"}
+  /rest/api/3/artifacts/search:
+    post: &search
+      requestBody: {$ref: "#/components/requestBodies/Search"}
+      responses:
+        "200": {$ref: "#/components/responses/SearchOk"}
+        "400": {$ref: "#/components/responses/QueryError"}
+        "415": {$ref: "#/components/responses/QueryError"}
+        "422": {$ref: "#/components/responses/QueryError"}
+    query: *search
+  /rest/api/3/artifacts/conflicts:
+    get:
+      responses:
+        "409":
+          description: composed bodies are not inspected
           content:
             application/json:
-              schema: {$ref: "#/components/schemas/ErrorResponse"}
-  /rest/api/3/artifacts/search:
-    query:
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: {type: object}
-      responses:
-        "200": {description: ok}
-        "415": {description: unsupported query format}
-        "422": {description: query cannot be processed}
+              schema:
+                oneOf:
+                  - {$ref: "#/components/schemas/ErrorResponse"}
+                  - {$ref: "#/components/schemas/Component"}
 components:
+  requestBodies:
+    Search:
+      required: true
+      content:
+        application/json:
+          schema: {type: object}
+  responses:
+    Error:
+      description: error
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ErrorResponse"}
+    QueryError:
+      description: query error
+      headers:
+        Accept-Query: {schema: {type: string}}
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ErrorResponse"}
+    SearchOk:
+      description: ok
+      headers:
+        Accept-Query: {schema: {type: string}}
   schemas:
     Component:
       type: object

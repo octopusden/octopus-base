@@ -1,26 +1,25 @@
 #!/usr/bin/env bash
-# good.yaml must lint clean; bad.yaml must trigger every rule the ruleset declares.
+# good.yaml must lint clean; bad.yaml must produce exactly the findings in expected.txt
+# ("<rule> <json path>" per line), so a rule that stops firing or fires elsewhere fails.
 set -euo pipefail
 cd "$(dirname "$0")"
-ruleset=../octopus-rest.spectral.yaml
-spectral=(npx --yes @stoplight/spectral-cli@6.17.1 lint --ruleset "$ruleset" --fail-severity=hint)
+spectral=(npx --yes @stoplight/spectral-cli@6.17.1 lint --ruleset ../octopus-rest.spectral.yaml --fail-severity=hint)
 
 "${spectral[@]}" good.yaml
 
 out=$(mktemp)
 trap 'rm -f "$out"' EXIT
-if "${spectral[@]}" --format json --output "$out" bad.yaml; then
-  echo "FAIL: bad.yaml linted clean" >&2
-  exit 1
-fi
+"${spectral[@]}" --format json --output "$out" bad.yaml || true
 
-status=0
-for rule in $(sed -n 's/^  \(octopus-[a-z-]*\):$/\1/p' "$ruleset"); do
-  if grep -q "\"code\": *\"$rule\"" "$out"; then
-    echo "ok: $rule"
-  else
-    echo "FAIL: bad.yaml did not trigger $rule" >&2
-    status=1
-  fi
-done
-exit "$status"
+node -e '
+const fs = require("fs");
+const [out, expectedFile] = process.argv.slice(1);
+const actual = [...new Set(JSON.parse(fs.readFileSync(out, "utf8")).map(r => `${r.code} ${r.path.join(".")}`))].sort();
+const expected = fs.readFileSync(expectedFile, "utf8").split("\n").filter(l => l && !l.startsWith("#")).sort();
+const missing = expected.filter(l => !actual.includes(l));
+const extra = actual.filter(l => !expected.includes(l));
+for (const l of missing) console.error("MISSING: " + l);
+for (const l of extra) console.error("UNEXPECTED: " + l);
+if (missing.length || extra.length) process.exit(1);
+console.log(`ok: ${actual.length} findings match expected.txt`);
+' "$out" expected.txt

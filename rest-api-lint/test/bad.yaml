@@ -1,3 +1,4 @@
+# One violation per path, each named by the path itself; test/expected.txt lists what must fire.
 openapi: 3.2.0
 info: {title: bad, version: "1"}
 paths:
@@ -9,27 +10,139 @@ paths:
     get:
       responses:
         "200": {description: ok}
+  /rest/api/3/inline-snake-cases:
+    get:
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  inline_snake: {type: string}
+  /rest/api/3/error-without-wrappers:
+    get:
+      responses:
         "404":
-          description: not found
+          description: no error wrapper
           content:
             application/json:
               schema:
                 type: object
                 properties:
                   message: {type: string}
-  /rest/api/3/artifacts/search:
-    post:
+  /rest/api/3/error-as-strings:
+    get:
       responses:
-        "200": {description: ok}
-  /rest/api/3/components/query:
+        "500":
+          description: error is a string
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error: {type: string}
+  /rest/api/3/default-errors:
+    get:
+      responses:
+        default:
+          description: default response without wrapper
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message: {type: string}
+  /rest/api/3/query-only/search:
+    query: &complete
+      requestBody: {$ref: "#/components/requestBodies/Search"}
+      responses:
+        "200": {$ref: "#/components/responses/SearchOk"}
+        "400": {$ref: "#/components/responses/QueryError"}
+        "415": {$ref: "#/components/responses/QueryError"}
+        "422": {$ref: "#/components/responses/QueryError"}
+  /rest/api/3/post-only/find-by-artifacts:
+    post: *complete
+  /rest/api/3/no-required-body/search:
+    post: *complete
     query:
       requestBody:
         content:
           application/json:
             schema: {type: object}
       responses:
+        "200": {$ref: "#/components/responses/SearchOk"}
+        "400": {$ref: "#/components/responses/QueryError"}
+        "415": {$ref: "#/components/responses/QueryError"}
+        "422": {$ref: "#/components/responses/QueryError"}
+  /rest/api/3/no-400/search:
+    post: *complete
+    query:
+      requestBody: {$ref: "#/components/requestBodies/Search"}
+      responses:
+        "200": {$ref: "#/components/responses/SearchOk"}
+        "415": {$ref: "#/components/responses/QueryError"}
+        "422": {$ref: "#/components/responses/QueryError"}
+  /rest/api/3/no-415/search:
+    post: *complete
+    query:
+      requestBody: {$ref: "#/components/requestBodies/Search"}
+      responses:
+        "200": {$ref: "#/components/responses/SearchOk"}
+        "400": {$ref: "#/components/responses/QueryError"}
+        "422": {$ref: "#/components/responses/QueryError"}
+  /rest/api/3/no-422/search:
+    post: *complete
+    query:
+      requestBody: {$ref: "#/components/requestBodies/Search"}
+      responses:
+        "200": {$ref: "#/components/responses/SearchOk"}
+        "400": {$ref: "#/components/responses/QueryError"}
+        "415": {$ref: "#/components/responses/QueryError"}
+  /rest/api/3/post-no-415/search:
+    query: *complete
+    post:
+      requestBody: {$ref: "#/components/requestBodies/Search"}
+      responses:
+        "200": {$ref: "#/components/responses/SearchOk"}
+        "400": {$ref: "#/components/responses/QueryError"}
+        "422": {$ref: "#/components/responses/QueryError"}
+  /rest/api/3/no-accept-query/search:
+    post: *complete
+    query:
+      requestBody: {$ref: "#/components/requestBodies/Search"}
+      responses:
         "200": {description: ok}
+        "400": {$ref: "#/components/responses/QueryError"}
+        "415": {$ref: "#/components/responses/QueryError"}
+        "422": {$ref: "#/components/responses/QueryError"}
 components:
+  requestBodies:
+    Search:
+      required: true
+      content:
+        application/json:
+          schema: {type: object}
+  responses:
+    QueryError:
+      description: query error
+      headers:
+        Accept-Query: {schema: {type: string}}
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              error:
+                type: object
+                properties:
+                  code: {type: integer}
+                  message: {type: string}
+    SearchOk:
+      description: ok
+      headers:
+        Accept-Query: {schema: {type: string}}
   schemas:
     Component:
       type: object
