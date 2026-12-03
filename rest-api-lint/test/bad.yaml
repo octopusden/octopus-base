@@ -76,38 +76,35 @@ paths:
         "400": {$ref: "#/components/responses/QueryError"}
         "415": {$ref: "#/components/responses/QueryError"}
         "422": {$ref: "#/components/responses/QueryError"}
-  /rest/api/3/no-400/search:
+  /rest/api/3/no-400-or-415/search:
+    post: *complete
+    query:
+      requestBody: {$ref: "#/components/requestBodies/Search"}
+      responses:
+        "200": {$ref: "#/components/responses/SearchOk"}
+        "422": {$ref: "#/components/responses/QueryError"}
+  # Compliant: 415 alone covers a bad Content-Type, and 422 is only preferred. Must not fire.
+  /rest/api/3/only-415/search:
     post: *complete
     query:
       requestBody: {$ref: "#/components/requestBodies/Search"}
       responses:
         "200": {$ref: "#/components/responses/SearchOk"}
         "415": {$ref: "#/components/responses/QueryError"}
-        "422": {$ref: "#/components/responses/QueryError"}
-  /rest/api/3/no-415/search:
-    post: *complete
-    query:
-      requestBody: {$ref: "#/components/requestBodies/Search"}
-      responses:
-        "200": {$ref: "#/components/responses/SearchOk"}
-        "400": {$ref: "#/components/responses/QueryError"}
-        "422": {$ref: "#/components/responses/QueryError"}
-  /rest/api/3/no-422/search:
-    post: *complete
-    query:
-      requestBody: {$ref: "#/components/requestBodies/Search"}
-      responses:
-        "200": {$ref: "#/components/responses/SearchOk"}
-        "400": {$ref: "#/components/responses/QueryError"}
-        "415": {$ref: "#/components/responses/QueryError"}
-  /rest/api/3/post-no-415/search:
+  /rest/api/3/post-no-400-or-415/search:
     query: *complete
     post:
       requestBody: {$ref: "#/components/requestBodies/Search"}
       responses:
         "200": {$ref: "#/components/responses/SearchOk"}
-        "400": {$ref: "#/components/responses/QueryError"}
         "422": {$ref: "#/components/responses/QueryError"}
+  /rest/api/3/post-no-accept-query/search:
+    query: *complete
+    post:
+      requestBody: {$ref: "#/components/requestBodies/Search"}
+      responses:
+        "200": {description: ok}
+        "400": {$ref: "#/components/responses/QueryError"}
   /rest/api/3/no-accept-query/search:
     post: *complete
     query:

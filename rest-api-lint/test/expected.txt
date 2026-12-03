@@ -12,8 +12,7 @@ octopus-error-body paths./rest/api/3/default-errors.get.responses.default.conten
 octopus-query-has-post paths./rest/api/3/query-only/search
 octopus-search-offer-query paths./rest/api/3/post-only/find-by-artifacts
 octopus-search-contract paths./rest/api/3/no-required-body/search.query.requestBody
-octopus-search-contract paths./rest/api/3/no-400/search.query.responses
-octopus-search-contract paths./rest/api/3/no-415/search.query.responses
-octopus-search-contract paths./rest/api/3/no-422/search.query.responses
-octopus-search-contract paths./rest/api/3/post-no-415/search.post.responses
+octopus-search-contract paths./rest/api/3/no-400-or-415/search.query.responses
+octopus-search-contract paths./rest/api/3/post-no-400-or-415/search.post.responses
 octopus-query-accept-query paths./rest/api/3/no-accept-query/search.query.responses.200
+octopus-query-accept-query paths./rest/api/3/post-no-accept-query/search.post.responses.200

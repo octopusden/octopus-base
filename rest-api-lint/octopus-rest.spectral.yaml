@@ -76,7 +76,7 @@ rules:
       function: truthy
 
   octopus-search-contract:
-    description: "2.1: a search (QUERY or POST) requires a body and documents 400, 415 and 422"
+    description: "2.1: a search (QUERY or POST) requires a body and documents 400 or 415 for a bad Content-Type"
     severity: warn
     given:
       - $.paths[*].query
@@ -84,17 +84,21 @@ rules:
     then:
       - field: requestBody.required
         function: truthy
-      - field: responses.400
-        function: truthy
-      - field: responses.415
-        function: truthy
-      - field: responses.422
-        function: truthy
+      - field: responses
+        function: schema
+        functionOptions:
+          schema:
+            anyOf:
+              - required: ["400"]
+              - required: ["415"]
 
   octopus-query-accept-query:
-    description: "2.1: every QUERY response carries Accept-Query"
+    description: "2.1: an endpoint serving QUERY sends Accept-Query on its QUERY, POST and OPTIONS responses"
     severity: warn
-    given: $.paths[*].query.responses[*]
+    given:
+      - $.paths[?(@ && @.query)].query.responses[*]
+      - $.paths[?(@ && @.query)].post.responses[*]
+      - $.paths[?(@ && @.query)].options.responses[*]
     then:
       field: headers.Accept-Query
       function: truthy
