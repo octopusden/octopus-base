@@ -73,25 +73,21 @@ Use standard HTTP status codes to indicate the result of the request:
 - **500 Internal Server Error**: Server error.
 
 ### 1.7 Handle Errors Gracefully
-Return meaningful error messages in a consistent format:
+Return an error as a JSON body with an application error code and a message, next to the HTTP
+status from [1.6](#16-http-status-codes).
 
 ```json
 {
-   "error": {
-    "code": 404,
-    "message": "User not found"
-   }
+  "errorCode": "NOT_FOUND",
+  "errorMessage": "Component 'my-component' not found"
 }
 ```
 
-```json
-{
-   "error": {
-      "code": 400,
-      "message": "DMS-40011"
-   }
-}
-```
+- `errorCode`: a stable string that clients may branch on, such as `NOT_FOUND`,
+  `ALREADY_EXISTS` or `DMS-40011`. A service documents its codes, for example as an enum in
+  its OpenAPI document.
+- `errorMessage`: text for people. Clients must not parse it.
+- A service may add fields; clients ignore fields they do not know.
 
 ### 1.8 Use JSON for Responses
 Use camelCase for field names in JSON.
