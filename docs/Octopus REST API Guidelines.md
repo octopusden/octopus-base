@@ -73,25 +73,52 @@ Use standard HTTP status codes to indicate the result of the request:
 - **500 Internal Server Error**: Server error.
 
 ### 1.7 Handle Errors Gracefully
-Return meaningful error messages in a consistent format:
+Return an error as a JSON body with an application error code and a message, next to the HTTP
+status from [1.6](#16-http-status-codes) (and, for searches, [2.1](#21-complex-search-operations)).
+A response to `HEAD` has no body.
+
+**New APIs** (a new service, or a new major version `/rest/api/{n}`) use Problem Details
+([RFC 9457](https://www.rfc-editor.org/rfc/rfc9457.html)): media type `application/problem+json`,
+with the application code in the `errorCode` extension member. In Spring Framework 6 and later,
+return a `ProblemDetail` and set `errorCode` with `setProperty`; the `ObjectMapper` Spring Boot
+configures writes it as a top-level field, while a Jackson 2 `ObjectMapper` built by hand needs
+`ProblemDetailJacksonMixin`. Leave `type` as `about:blank` unless the problem has its own
+documentation page: clients branch on `errorCode`, not on `type`. RFC 9457 reads `about:blank` as
+"nothing beyond the status code"; carrying the finer meaning in `errorCode` instead is deliberate.
 
 ```json
 {
-   "error": {
-    "code": 404,
-    "message": "User not found"
-   }
+  "type": "about:blank",
+  "title": "Not Found",
+  "status": 404,
+  "detail": "Component 'my-component' not found",
+  "errorCode": "COMPONENT_NOT_FOUND"
 }
 ```
 
+**Existing API versions** keep the error body their clients already decode, since changing it
+breaks them, and switch to Problem Details with their next major version. A new endpoint added to
+an existing version uses that version's body, so one version never returns two formats. Most
+existing versions use this body:
+
 ```json
 {
-   "error": {
-      "code": 400,
-      "message": "DMS-40011"
-   }
+  "errorCode": "COMPONENT_NOT_FOUND",
+  "errorMessage": "Component 'my-component' not found"
 }
 ```
+
+In both formats:
+
+- `errorCode` is a stable string that clients may branch on, such as `NOT_FOUND`,
+  `ALREADY_EXISTS` or `DMS-40011`. A service documents its codes, for example as an enum in
+  its OpenAPI document.
+- `detail` or `errorMessage` is text for people. Clients must not parse it.
+- A service may add fields; clients ignore fields they do not know.
+- Not every error carries `errorCode`: framework responses (Spring's own 405, 415 or validation
+  errors unless the service overrides them, Spring Boot's `/error`) and proxies (an HTML 502 or
+  503) do not. When `errorCode` is missing or the body is not JSON, clients fall back to the HTTP
+  status.
 
 ### 1.8 Use JSON for Responses
 Use camelCase for field names in JSON.
