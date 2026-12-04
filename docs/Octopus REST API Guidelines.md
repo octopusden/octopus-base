@@ -74,12 +74,16 @@ Use standard HTTP status codes to indicate the result of the request:
 
 ### 1.7 Handle Errors Gracefully
 Return an error as a JSON body with an application error code and a message, next to the HTTP
-status from [1.6](#16-http-status-codes).
+status from [1.6](#16-http-status-codes) (and, for searches, [2.1](#21-complex-search-operations)).
+A response to `HEAD` has no body.
 
 **New APIs** (a new service, or a new major version `/rest/api/{n}`) use Problem Details
 ([RFC 9457](https://www.rfc-editor.org/rfc/rfc9457.html)): media type `application/problem+json`,
 with the application code in the `errorCode` extension member. In Spring Framework 6, return a
-`ProblemDetail` and set `errorCode` with `setProperty`.
+`ProblemDetail` and set `errorCode` with `setProperty`; the `ObjectMapper` Spring Boot configures
+writes it as a top-level field, while one built by hand needs `ProblemDetailJacksonMixin`.
+Leave `type` as `about:blank` unless the problem has its own documentation page: clients branch
+on `errorCode`, not on `type`.
 
 ```json
 {
@@ -91,8 +95,9 @@ with the application code in the `errorCode` extension member. In Spring Framewo
 }
 ```
 
-**Existing API versions** return the body below, and switch to Problem Details with their next
-major version:
+**Existing API versions** keep the error body their clients already decode, since changing it
+breaks them, and switch to Problem Details with their next major version. Most of them use this
+body:
 
 ```json
 {
