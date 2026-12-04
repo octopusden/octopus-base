@@ -17,7 +17,11 @@
 #   DRY_RUN, GH_TOKEN passed through to central-preflight.sh
 #   OCTOPUS_GITHUB_PACKAGES_PUBLICATIONS
 #                     inherited by the listing, which leaves those publications out
-#                     (see list-publications.init.gradle)
+#                     (see list-publications.init.gradle), and writes those at the release
+#                     version to $RUNNER_TEMP/routed-publications.txt, which a finishing
+#                     release reads (github-packages-presence.sh)
+#   FLOW_TYPE, GITHUB_OUTPUT
+#                     passed through to central-preflight.sh, which decides finish mode
 #
 # Runs from the consumer's checkout, so `./gradlew` is the consumer's wrapper.
 #
@@ -54,7 +58,8 @@ for required in central-preflight.sh repo1-coordinate.sh list-publications.init.
 done
 
 coords="$RUNNER_TEMP/publication-coords.txt"
-rm -f "$coords"
+routed_file="$RUNNER_TEMP/routed-publications.txt"
+rm -f "$coords" "$routed_file"
 log="$RUNNER_TEMP/list-publications.log"
 
 # `timeout` because this is the dominant cost in a step whose entire justification is being
@@ -84,7 +89,7 @@ else
   echo "::warning title=Coordinate listing is unbounded::timeout(1) is not available, so the listing runs without a ceiling. It can still only warn, never fail the release."
 fi
 
-if ! OCTOPUS_COORDS_FILE="$coords" OCTOPUS_RELEASE_VERSION="$BUILD_VERSION" \
+if ! OCTOPUS_COORDS_FILE="$coords" OCTOPUS_ROUTED_FILE="$routed_file" OCTOPUS_RELEASE_VERSION="$BUILD_VERSION" \
      ${bounded[@]+"${bounded[@]}"} ./gradlew help -q \
        --init-script "$HELPER_DIR/list-publications.init.gradle" \
        -Dorg.gradle.configureondemand=false \

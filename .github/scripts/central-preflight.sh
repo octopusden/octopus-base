@@ -24,8 +24,12 @@
 #   OCTOPUS_GITHUB_PACKAGES_PUBLICATIONS
 #                      publications this release routes to GitHub Packages (optional); only
 #                      named in a stop, because recover-release.sh does not publish them
+#   FLOW_TYPE          the release workflow's flow-type; only "hybrid" can finish (below)
+#   GITHUB_OUTPUT      where `mode=finish` is written (the step's output file)
 #
-# Exit 0 = start the release, 1 = do not.
+# Exit 0 = start the release, 1 = do not. Exit 0 with `mode=finish` written to GITHUB_OUTPUT =
+# start it in finish mode: an earlier run of THIS version published to Central and died before
+# tagging, and this run completes it (GitHub Packages, tag, release) without uploading again.
 #
 # WHY THIS IS FAIL-OPEN, unlike the taggability check in the same job. That check
 # refuses a release it cannot verify, because failing early costs a build while failing
@@ -172,6 +176,7 @@ fi
 # difference between "release the next version" and "run the recovery" (#195 vs #189).
 tag="v$BUILD_VERSION"
 recorded="unknown"
+neither_recorded=false
 if [ -n "$GITHUB_REPOSITORY" ] && command -v gh >/dev/null 2>&1; then
   # Fail-closed reading, fail-open effect: only a confirmed 404 counts as "absent", and
   # anything else leaves `recorded` at unknown, which only softens the wording.
@@ -185,6 +190,7 @@ if [ -n "$GITHUB_REPOSITORY" ] && command -v gh >/dev/null 2>&1; then
     recorded="no"
     [ "$ref_rc" -eq 0 ] && echo "Tag ${tag} exists; the GitHub release does not."
     [ "$rel_rc" -eq 0 ] && echo "GitHub release ${tag} exists; the tag does not."
+    [ "$ref_rc" -ne 0 ] && [ "$rel_rc" -ne 0 ] && neither_recorded=true
   else
     printf '%s\n%s\n' "$ref_out" "$rel_out" >&2
     echo "::warning title=Recorded-state lookup failed::Could not determine whether ${tag} is recorded on our side; reporting the Central finding alone."
@@ -210,6 +216,89 @@ if [ -n "$routed_pubs" ]; then
   routed_note=" This release also routes publications to GitHub Packages (${routed_pubs}). Nothing above publishes them — recover-release.sh included — so also check that ${BUILD_VERSION} is in that registry: a run that died between Central and its GitHub Packages step left them missing (octopus-base#259)."
 fi
 
+# ---------------------------------------------------------------------------------------------
+# Finish mode. The commonest way to reach "published but not recorded" is a run that uploaded,
+# then gave up waiting for the Central Portal and skipped everything after it: GitHub Packages,
+# the tag, the release and so the registration. Central completes the deployment on its own.
+# Re-dispatching that version then used to stop here and send the operator to recover-release.sh;
+# when every condition below holds, it finishes the release instead. Each condition closes a way
+# in which finishing would do harm, and any doubt keeps the stop, which is today's behaviour:
+#
+# - hybrid flow only. Its checkout is pinned by commit-hash, which a re-dispatch of the same
+#   version carries again, so the tag lands on the commit that was built. The public flow
+#   re-resolves the branch, which may have moved since.
+# - neither the tag nor the release exists. That is what a run which died before its tagging job
+#   leaves. Only one of them is a different state with its own remedy (re-running the failed
+#   tagging job), and older versions sit in exactly that state in real repositories — a stale
+#   dispatch of one of them must not "finish" it.
+# - no tag newer than this version. Registration prepends to the release log, and release
+#   post-processing reads its FIRST line; finishing V after V+1 shipped would put V on top.
+#   recover-release.sh inserts in order, so that case keeps pointing there.
+# - the mode can be handed to the workflow. Without the output file the run would go on to a
+#   full upload that Central refuses, so that is a stop as well.
+#
+# Prints nothing and returns 0 when finishing is safe; otherwise prints why not.
+version_gt() { # <a> <b> → true when a > b; both dot-separated non-negative integers
+  local IFS=. i
+  local -a a b
+  read -r -a a <<<"$1"; read -r -a b <<<"$2"
+  for ((i = 0; i < ${#a[@]} || i < ${#b[@]}; i++)); do
+    if ((10#${a[i]:-0} > 10#${b[i]:-0})); then return 0; fi
+    if ((10#${a[i]:-0} < 10#${b[i]:-0})); then return 1; fi
+  done
+  return 1
+}
+finish_blocker() {
+  if [ "${FLOW_TYPE:-}" != "hybrid" ]; then
+    echo "this is not a hybrid-flow release, so the commit the earlier run built is not known here"; return
+  fi
+  if [ "$neither_recorded" != true ]; then
+    echo "part of it is already recorded, which is not what a run that died before tagging leaves — if that run's tagging job failed, re-run its failed jobs instead"; return
+  fi
+  if [[ ! "$BUILD_VERSION" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
+    echo "${BUILD_VERSION} is not a plain numeric version, so whether a newer one has shipped cannot be decided"; return
+  fi
+  local refs rc=0 newer=""
+  refs="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/git/matching-refs/tags/v" --jq '.[].ref' 2>&1)" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    printf '%s\n' "$refs" >&2
+    echo "the repository's tags could not be listed, so whether a newer version has shipped is unknown"; return
+  fi
+  local ref v
+  while IFS= read -r ref; do
+    v="${ref#refs/tags/v}"
+    [[ "$v" =~ ^[0-9]+(\.[0-9]+)*$ ]] || continue
+    if version_gt "$v" "$BUILD_VERSION" && { [ -z "$newer" ] || version_gt "$v" "$newer"; }; then
+      newer="$v"
+    fi
+  done <<<"$refs"
+  if [ -n "$newer" ]; then
+    echo "v${newer} has shipped since, and registering ${BUILD_VERSION} the ordinary way would put it above ${newer} at the top of octopus-release-log, where release post-processing reads the current version"; return
+  fi
+  if [ -z "${GITHUB_OUTPUT:-}" ] || ! { echo "mode=finish" >> "$GITHUB_OUTPUT"; } 2>/dev/null; then
+    echo "the finish mode could not be handed to the workflow (no writable GITHUB_OUTPUT)"; return
+  fi
+}
+
+if [ "$recorded" = "no" ]; then
+  # Dry run: report what a real release would do, and do not hand over the mode — a dry run
+  # publishes nothing, and skipping the guard and checksum steps there would only lose their
+  # coverage.
+  if [ "$DRY_RUN" = "true" ]; then
+    blocker="$(GITHUB_OUTPUT=/dev/null finish_blocker)"
+  else
+    blocker="$(finish_blocker)"
+  fi
+  if [ -z "$blocker" ]; then
+    if [ "$DRY_RUN" = "true" ]; then
+      echo "::notice title=Would finish an earlier release::${BUILD_VERSION} is on Maven Central with neither ${tag} nor its release. A real release would finish it: no upload, then GitHub Packages, the tag and the release. (dry run)"
+    else
+      echo "::notice title=Finishing an earlier release::${BUILD_VERSION} is already on Maven Central (all ${#PRESENT[@]} coordinate(s)) with neither ${tag} nor its GitHub release: an earlier run published it and died before tagging. This run does not upload again. It publishes any routed GitHub Packages publication that is missing, then creates the tag at the checked-out commit and the release, and registration follows as usual."
+    fi
+    exit 0
+  fi
+fi
+
 case "$recorded" in
   yes)
     stop "Version already released" \
@@ -217,7 +306,7 @@ case "$recorded" in
     ;;
   no)
     stop "Version published but not recorded" \
-      "$BUILD_VERSION is already published on Maven Central (all ${#PRESENT[@]} coordinate(s)), but ${tag} is not fully recorded here. This is octopus-base#189: an earlier run published and then died before tagging, so re-dispatching cannot work — Central refuses a version that exists. Recovery: from an octopus-base checkout run .github/scripts/recover-release.sh ${GITHUB_REPOSITORY} ${BUILD_VERSION} <built-commit> ${present_csv} — it asks Central itself and then completes the tag, the release and the release-log entry, in that order. The built commit is the 'Built commit' annotation on the failed run's page; the current head is usually NOT it, and on a resumed run that annotation points at the earlier run instead. The first invocation only plans; add --apply once the plan reads right. Then release the next version.${routed_note}"
+      "$BUILD_VERSION is already published on Maven Central (all ${#PRESENT[@]} coordinate(s)), but ${tag} is not fully recorded here. This is octopus-base#189: an earlier run published and then died before tagging. This run cannot finish it, because ${blocker:-the recorded state could not be checked}; and a plain upload cannot work, because Central refuses a version that exists. Recovery: from an octopus-base checkout run .github/scripts/recover-release.sh ${GITHUB_REPOSITORY} ${BUILD_VERSION} <built-commit> ${present_csv} — it asks Central itself and then completes the tag, the release and the release-log entry, in that order. The built commit is the 'Built commit' annotation on the failed run's page; the current head is usually NOT it, and on a resumed run that annotation points at the earlier run instead. The first invocation only plans; add --apply once the plan reads right. Then release the next version.${routed_note}"
     ;;
   *)
     stop "Version already on Maven Central" \

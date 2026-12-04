@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Fake curl for github-packages-presence.sh tests.
+#   GHP_CODES   space-separated HTTP codes, one per call, last one repeating; "fail" = curl error
+# Records "<method> <url> <credential config from stdin>" so a test can assert the URL, that it
+# was a HEAD, and that the credential came on stdin rather than argv.
+set -u
+url=""; method=GET; cfg=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -I) method=HEAD; shift ;;
+    -K) [ "$2" = "-" ] && cfg="$(cat)"; shift 2 ;;
+    -o|-w|--connect-timeout|--max-time|-u) [ "$1" = "-u" ] && cfg="ARGV:$2"; shift 2 ;;
+    -*) shift ;;
+    *) url="$1"; shift ;;
+  esac
+done
+echo "$method $url $cfg" >> "${STATE_DIR:?}/calls.log"
+i=$(cat "$STATE_DIR/i" 2>/dev/null || echo 0); i=$((i+1)); echo "$i" > "$STATE_DIR/i"
+code="$(echo "${GHP_CODES:-404}" | awk -v n="$i" '{ if (NF>=n) print $n; else print $NF }')"
+[ "$code" = "fail" ] && { echo "curl: (6) Could not resolve host" >&2; exit 6; }
+printf '%s' "$code"
