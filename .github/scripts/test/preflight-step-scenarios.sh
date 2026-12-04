@@ -150,6 +150,18 @@ GRADLEW="$ROUTED" REPO1_CODES=404 \
 GRADLEW="$WRITES_ONE" REPO1_CODES=404 \
   run "says nothing about routing when nothing is routed" 0 "" "Left out as routed"
 
+echo "-- a routing entry the routing step rejects is a warning -----------------"
+REJECTED='printf "org.octopusden.octopus:client\n" > "$OCTOPUS_COORDS_FILE"
+echo "listing every publication: github-packages-publications has :bootJvaa, which the routing step rejects - Validate publication routing fails on it after this check"'
+GRADLEW="$REJECTED" REPO1_CODES=404 \
+  run "warns that the routing list was not applied" 0 "::warning title=Routing list not applied::"
+GRADLEW="$REJECTED" REPO1_CODES=404 \
+  run "names the rejected entry" 0 "^  listing every publication: .*:bootJvaa" "Left out as routed"
+GRADLEW="$REJECTED" REPO1_CODES=404 \
+  run "an unapplied routing list never stops the release by itself" 0 "the version is free" "::error"
+GRADLEW="$ROUTED" REPO1_CODES=404 \
+  run "a routing list that applies raises no routing warning" 0 "" "Routing list not applied"
+
 echo
 echo "passed=$pass failed=$fail"
 [ "$fail" -eq 0 ]

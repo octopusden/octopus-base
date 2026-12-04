@@ -120,4 +120,12 @@ if routed="$(grep -F 'routed to GitHub Packages' "$log" 2>/dev/null)" && [ -n "$
   printf '%s\n' "$routed" | sed 's/^/  /'
 fi
 
+# A routing entry the routing step would reject switches the routed filter off (the init script
+# says why), so every publication was listed. A warning because the release is going to fail on it
+# at "Validate publication routing"; the preflight itself goes on as it would without routing.
+if rejected="$(grep -F 'which the routing step rejects' "$log" 2>/dev/null)" && [ -n "$rejected" ]; then
+  echo "::warning title=Routing list not applied::github-packages-publications has an entry the routing step rejects, so no publication was left out as routed and the preflight checked all of them. 'Validate publication routing' fails on that entry; fix it in the release input."
+  printf '%s\n' "$rejected" | sed 's/^/  /'
+fi
+
 COORDS_FILE="$coords" bash "$HELPER_DIR/central-preflight.sh"
