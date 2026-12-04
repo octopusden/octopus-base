@@ -2,21 +2,21 @@
 # REST API Guidelines
 
 ## Table of Contents
-1. [Basic Requirements](#basic-requirements)
-    1. [API Base Path](#api-base-path)
-    2. [Documentation Generation with OpenAPI](#documentation-generation-with-openapi)
-    3. [HTTP Methods for CRUD Operations](#http-methods-for-crud-operations)
-    4. [Use Plural Nouns for Resource Names](#use-plural-nouns-for-resource-names)
-    5. [Use Query Parameters for Filtering, Sorting, and Pagination](#use-query-parameters-for-filtering-sorting-and-pagination)
-    6. [HTTP Status Codes](#http-status-codes)
-    7. [Handle Errors Gracefully](#handle-errors-gracefully)
-    8. [Use JSON for Responses](#use-json-for-responses)
-2. [Specific Cases](#specific-cases)
-    1. [Use POST for Complex Search Operations](#use-post-for-complex-search-operations)
-    2. [Sub-Resources and Actions](#sub-resources-and-actions)
-3. [REST Operations Attributes](#rest-operations-attributes)
-    1. [Statelessness](#statelessness)
-    2. [Idempotency](#idempotency)
+1. [Basic Requirements](#1-basic-requirements)
+    1. [API Base Path](#11-api-base-path)
+    2. [Documentation Generation with OpenAPI](#12-documentation-generation-with-openapi)
+    3. [HTTP Methods for CRUD Operations](#13-http-methods-for-crud-operations)
+    4. [Use Plural Nouns for Resource Names](#14-use-plural-nouns-for-resource-names)
+    5. [Use Query Parameters for Filtering, Sorting, and Pagination](#15-use-query-parameters-for-filtering-sorting-and-pagination)
+    6. [HTTP Status Codes](#16-http-status-codes)
+    7. [Handle Errors Gracefully](#17-handle-errors-gracefully)
+    8. [Use JSON for Responses](#18-use-json-for-responses)
+2. [Specific Cases](#2-specific-cases)
+    1. [Complex Search Operations](#21-complex-search-operations)
+    2. [Sub-Resources and Actions](#22-sub-resources-and-actions)
+3. [REST Operations Attributes](#3-rest-operations-attributes)
+    1. [Statelessness](#31-statelessness)
+    2. [Idempotency](#32-idempotency)
 
 ## 1. Basic Requirements
 
@@ -42,6 +42,7 @@ Each HTTP method corresponds to a specific type of action:
 - **PUT**: Update an existing resource (e.g., update user details).
 - **PATCH**: Partially update a resource (e.g., update only a specific field).
 - **DELETE**: Remove a resource (e.g., delete a user).
+- **QUERY**: Retrieve data selected by criteria sent in the request body (see [2.1](#21-complex-search-operations)).
 
 ### 1.4 Use Plural Nouns for Resource Names
 Plural nouns are more intuitive for resources that represent collections.
@@ -59,13 +60,16 @@ Plural nouns are more intuitive for resources that represent collections.
 
 ### 1.6 HTTP Status Codes
 Use standard HTTP status codes to indicate the result of the request:
-- **200 OK**: Successful GET or PUT request.
+- **200 OK**: Successful GET, PUT or QUERY request, or a search sent as POST.
 - **201 Created**: Successful POST request, resource created.
 - **204 No Content**: Successful DELETE request with no content to return.
 - **400 Bad Request**: The request is malformed.
 - **401 Unauthorized**: Authentication is required or failed.
 - **403 Forbidden**: The client does not have permission.
 - **404 Not Found**: Resource not found.
+- **405 Method Not Allowed**: The resource does not support the method; the `Allow` header lists those it does.
+- **415 Unsupported Media Type**: The request body's media type is missing or not supported.
+- **422 Unprocessable Content**: The request body is well-formed but cannot be processed.
 - **500 Internal Server Error**: Server error.
 
 ### 1.7 Handle Errors Gracefully
@@ -103,21 +107,46 @@ Use camelCase for field names in JSON.
 
 ## 2. Specific Cases
 
-### 2.1 Use POST for Complex Search Operations
-Use POST when queries involve sending complex data that doesn't fit neatly into query parameters, such as extensive search criteria or bulk operations.
+### 2.1 Complex Search Operations
+When search criteria are too complex for query parameters, send them in the request body. Prefer
+the `QUERY` method ([RFC 10008](https://www.rfc-editor.org/rfc/rfc10008.html)) where the service
+supports it: like `GET`, a `QUERY` request is safe and idempotent, so clients and proxies may retry
+it, and its response may be cached with the request body as part of the cache key. `POST` carries
+the same search for clients and services that cannot use `QUERY`.
 
 **Example**:
 ```http
-POST /artifacts/search 
+QUERY /rest/api/3/artifacts/search
+Content-Type: application/json
 ```
 
 **JSON Body**:
 ```json
-{ 
-    "repositoryType": "DEBIAN", 
+{
+    "repositoryType": "DEBIAN",
     "deb": "pool/s/some-app/some-app_0.1.2-3_amd64.deb"
 }
 ```
+
+**Rules**:
+- Every search endpoint accepts `POST` on the same path, with the same body and response.
+  Services whose framework can serve `QUERY` accept it there as well. Both variants are safe
+  ([RFC 9110 §9.2.1](https://www.rfc-editor.org/rfc/rfc9110.html#section-9.2.1)): they ask for no
+  change of state. Logging, metrics, or storing the query or its result for a later `GET` are
+  allowed.
+- The request must carry a `Content-Type`; never guess the type from the body. Reject a missing
+  one with **400 Bad Request** or **415 Unsupported Media Type**, one that does not match the body
+  with **400**, and an unsupported one with **415**. For a well-formed query the server cannot
+  process, prefer **422 Unprocessable Content**; **400** is accepted.
+- An endpoint that serves `QUERY` sends the `Accept-Query` header, listing the accepted query
+  formats, on its `QUERY`, `POST` and `OPTIONS` responses, including 415
+  (e.g. `Accept-Query: application/json`). Clients learn from it that `QUERY` is available.
+- A service that does not serve `QUERY` on a path answers it with **405 Method Not Allowed** and an
+  `Allow` header. A client that gets 405 or 501 for `QUERY` sends the same search as `POST`.
+- A cross-origin `QUERY` needs a CORS preflight: allow `QUERY` in `Access-Control-Allow-Methods`
+  and `Content-Type` in `Access-Control-Allow-Headers`.
+- Operations that change state never use `QUERY`; choose their method per
+  [1.3](#13-http-methods-for-crud-operations).
 
 ### 2.2 Sub-Resources and Actions
 
@@ -134,5 +163,5 @@ For resources that belong to a parent entity (like versions of a component), the
 REST APIs should be stateless, meaning each request from the client to the server must contain all the necessary information to understand and complete the request. The server should not store client context.
 
 ### 3.2 Idempotency
-Ensure that certain HTTP methods (like PUT, DELETE, and GET) are idempotent, meaning calling them multiple times with the same parameters should produce the same result.
+Ensure that certain HTTP methods (like PUT, DELETE, GET, and QUERY) are idempotent: repeating the same request has the same intended effect on server state as sending it once ([RFC 9110 §9.2.2](https://www.rfc-editor.org/rfc/rfc9110.html#section-9.2.2)). Responses may still differ when the underlying data changes.
 
