@@ -1,52 +1,65 @@
 # Spectral ruleset for docs/Octopus REST API Guidelines.md.
 # Each rule names the guideline section it checks. Run against a service's OpenAPI document:
 #   npx @stoplight/spectral-cli@6.17.1 lint --ruleset octopus-rest.spectral.yaml openapi.json
+functions: [basePath]
 aliases:
+  # Paths Object keys that are paths, not x- extensions.
+  PathItem:
+    - $.paths[?(@property.match(/^\//))]
+  QueryPathItem:
+    - $.paths[?(@property.match(/^\//) && @ && @.query)]
   SearchPost:
-    - $.paths[?(@property.match(/\/(search|query|filter|find|lookup|preview)(-[a-z-]+)?(\/\{[^}]+\})?$/))].post
+    - $.paths[?(@property.match(/^\/.*\/(search|query|filter|find|lookup|preview)(-[a-z-]+)?(\/\{[^}]+\})?$/))].post
 rules:
   octopus-base-path:
-    description: "1.1: paths start with /rest/api/{api-version}/"
+    description: "1.1: paths are served under /rest/api/{api-version}, counting the server URL"
+    message: "1.1: {{error}}"
     severity: warn
-    given: $.paths[*]~
+    given: $
     then:
-      function: pattern
-      functionOptions:
-        match: "^/rest/api/\\d+/"
+      function: basePath
 
   octopus-plural-collection:
     description: "1.4: a segment followed by an {id} names a collection and is plural"
-    message: "{{value}}: the segment before a path parameter should be a plural noun"
+    message: "{{property}}: the segment before a path parameter should be a plural noun"
     severity: info
-    given: $.paths[*]~
+    given: "#PathItem~"
     then:
       function: pattern
       functionOptions:
         notMatch: "/[A-Za-z0-9_-]*[a-rt-z]/\\{"
 
   octopus-error-body:
-    description: "1.7: error responses use the {error: {code, message}} body"
+    description: "1.7: error responses document an {error: {code, message}} body"
     severity: warn
-    given: $.paths[*][*].responses[?(@property.match(/^([45]|default$)/))].content[*].schema
+    given: $.paths[?(@property.match(/^\//))][?(@property != 'head')].responses[?(@property.match(/^([45]|default$)/))]
     then:
       function: schema
       functionOptions:
         schema:
-          anyOf:
-            - required: [properties]
-              properties:
+          required: [content]
+          properties:
+            content:
+              minProperties: 1
+              additionalProperties:
+                required: [schema]
                 properties:
-                  required: [error]
-                  properties:
-                    error:
-                      required: [properties]
-                      properties:
+                  schema:
+                    anyOf:
+                      - required: [properties]
                         properties:
-                          required: [code, message]
-            # ponytail: composed bodies are skipped, not checked; resolve them if they hide violations
-            - required: [oneOf]
-            - required: [anyOf]
-            - required: [allOf]
+                          properties:
+                            required: [error]
+                            properties:
+                              error:
+                                required: [properties]
+                                properties:
+                                  properties:
+                                    required: [code, message]
+                      # ponytail: composed bodies are skipped, not checked; resolve them if they hide violations
+                      - required: [oneOf]
+                      - required: [anyOf]
+                      - required: [allOf]
 
   octopus-camel-case-properties:
     description: "1.8: JSON field names are camelCase"
@@ -62,7 +75,7 @@ rules:
   octopus-query-has-post:
     description: "2.1: a path that serves QUERY also serves POST"
     severity: error
-    given: $.paths[?(@ && @.query)]
+    given: "#QueryPathItem"
     then:
       field: post
       function: truthy
@@ -70,16 +83,17 @@ rules:
   octopus-search-offer-query:
     description: "2.1: a POST search is also offered as QUERY where the service supports it"
     severity: info
-    given: $.paths[?(@property.match(/\/(search|query|filter|find|lookup|preview)(-[a-z-]+)?(\/\{[^}]+\})?$/) && @.post)]
+    given: $.paths[?(@property.match(/^\/.*\/(search|query|filter|find|lookup|preview)(-[a-z-]+)?(\/\{[^}]+\})?$/) && @.post)]
     then:
       field: query
       function: truthy
 
   octopus-search-contract:
-    description: "2.1: a search (QUERY or POST) requires a body and documents 400 or 415 for a bad Content-Type"
+    description: "2.1: a search (QUERY, the POST beside it, or a POST search) requires a body and documents 400 or 415"
     severity: warn
     given:
-      - $.paths[*].query
+      - "#QueryPathItem.query"
+      - "#QueryPathItem.post"
       - "#SearchPost"
     then:
       - field: requestBody.required
@@ -94,11 +108,20 @@ rules:
 
   octopus-query-accept-query:
     description: "2.1: an endpoint serving QUERY sends Accept-Query on its QUERY, POST and OPTIONS responses"
+    message: "2.1: an endpoint serving QUERY sends Accept-Query on its QUERY, POST and OPTIONS responses"
     severity: warn
     given:
-      - $.paths[?(@ && @.query)].query.responses[*]
-      - $.paths[?(@ && @.query)].post.responses[*]
-      - $.paths[?(@ && @.query)].options.responses[*]
+      - "#QueryPathItem.query.responses[*]"
+      - "#QueryPathItem.post.responses[*]"
+      - "#QueryPathItem.options.responses[*]"
     then:
-      field: headers.Accept-Query
-      function: truthy
+      function: schema
+      functionOptions:
+        schema:
+          required: [headers]
+          properties:
+            headers:
+              # Header names are case-insensitive: some key must match.
+              not:
+                propertyNames:
+                  not: {pattern: "^[Aa][Cc][Cc][Ee][Pp][Tt]-[Qq][Uu][Ee][Rr][Yy]$"}

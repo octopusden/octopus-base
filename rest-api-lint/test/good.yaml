@@ -31,6 +31,32 @@ paths:
                 oneOf:
                   - {$ref: "#/components/schemas/ErrorResponse"}
                   - {$ref: "#/components/schemas/Component"}
+  /rest/api/3:
+    get:
+      responses:
+        "200": {description: the version root itself}
+  # The server supplies the base path.
+  /widgets:
+    servers:
+      - url: "https://{host}/rest/api/{version}"
+        variables:
+          host: {default: example.com}
+          version: {default: "3"}
+    get:
+      responses:
+        "200": {description: ok}
+  x-note: {query: supported}
+  # Header names are case-insensitive.
+  /rest/api/3/lowercase-header/search:
+    post: &lowercase
+      requestBody: {$ref: "#/components/requestBodies/Search"}
+      responses:
+        "200":
+          description: ok
+          headers:
+            accept-query: {schema: {type: string}}
+        "415": {$ref: "#/components/responses/QueryError"}
+    query: *lowercase
 components:
   requestBodies:
     Search:
