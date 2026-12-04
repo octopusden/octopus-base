@@ -21,6 +21,9 @@
 #   GITHUB_REPOSITORY  owner/repo, for the "is it recorded on our side" lookup (optional)
 #   GH_TOKEN           token for that lookup (optional)
 #   PREFLIGHT_BUDGET   seconds the whole repo1 sweep may take (default 90)
+#   OCTOPUS_GITHUB_PACKAGES_PUBLICATIONS
+#                      publications this release routes to GitHub Packages (optional); only
+#                      named in a stop, because recover-release.sh does not publish them
 #
 # Exit 0 = start the release, 1 = do not.
 #
@@ -193,17 +196,31 @@ fi
 # incident would otherwise get "usage" for every multi-module component.
 present_csv="$(IFS=,; printf '%s' "${PRESENT[*]}")"
 
+# Every recovery below is about Central and our record of it. A repository that also routes
+# publications to GitHub Packages has a third ledger none of them covers: a run that died after
+# Central and before its GitHub Packages step left those versions missing, and recover-release.sh
+# publishes nothing (octopus-base#259). components-registry-automation 3.2.6 was lost that way
+# while the release itself looked complete — so this is said in every branch, "released" included.
+# Newlines are dropped: the text ends up inside a one-line workflow command.
+routed_note=""
+routed_pubs="$(printf '%s' "${OCTOPUS_GITHUB_PACKAGES_PUBLICATIONS:-}" | tr -d '\r\n')"
+routed_pubs="${routed_pubs#"${routed_pubs%%[![:space:]]*}"}"
+routed_pubs="${routed_pubs%"${routed_pubs##*[![:space:]]}"}"
+if [ -n "$routed_pubs" ]; then
+  routed_note=" This release also routes publications to GitHub Packages (${routed_pubs}). Nothing above publishes them — recover-release.sh included — so also check that ${BUILD_VERSION} is in that registry: a run that died between Central and its GitHub Packages step left them missing (octopus-base#259)."
+fi
+
 case "$recorded" in
   yes)
     stop "Version already released" \
-      "$BUILD_VERSION is already published on Maven Central (all ${#PRESENT[@]} coordinate(s)), with tag ${tag} and its GitHub release in place. This release would rebuild the same version and be rejected at the close step, so release the next version instead. If the dispatch came from internal CI, the version it resolved is stale: the compile build that produces the next version had not finished when the release was triggered. Before moving on, check that octopus-release-log has an entry for ${BUILD_VERSION}: registration is a separate job, off by default and then a separate run gated on the release having succeeded, so it can be missing while the tag and release are present — octopus-base#189 records a version left exactly like that. If it is missing, run .github/scripts/recover-release.sh from an octopus-base checkout (Release Pipeline, 'Recovering a published, unrecorded release'): it leaves the tag and the release that already exist alone and writes only the entry."
+      "$BUILD_VERSION is already published on Maven Central (all ${#PRESENT[@]} coordinate(s)), with tag ${tag} and its GitHub release in place. This release would rebuild the same version and be rejected at the close step, so release the next version instead. If the dispatch came from internal CI, the version it resolved is stale: the compile build that produces the next version had not finished when the release was triggered. Before moving on, check that octopus-release-log has an entry for ${BUILD_VERSION}: registration is a separate job, off by default and then a separate run gated on the release having succeeded, so it can be missing while the tag and release are present — octopus-base#189 records a version left exactly like that. If it is missing, run .github/scripts/recover-release.sh from an octopus-base checkout (Release Pipeline, 'Recovering a published, unrecorded release'): it leaves the tag and the release that already exist alone and writes only the entry.${routed_note}"
     ;;
   no)
     stop "Version published but not recorded" \
-      "$BUILD_VERSION is already published on Maven Central (all ${#PRESENT[@]} coordinate(s)), but ${tag} is not fully recorded here. This is octopus-base#189: an earlier run published and then died before tagging, so re-dispatching cannot work — Central refuses a version that exists. Recovery: from an octopus-base checkout run .github/scripts/recover-release.sh ${GITHUB_REPOSITORY} ${BUILD_VERSION} <built-commit> ${present_csv} — it asks Central itself and then completes the tag, the release and the release-log entry, in that order. The built commit is the 'Built commit' annotation on the failed run's page; the current head is usually NOT it, and on a resumed run that annotation points at the earlier run instead. The first invocation only plans; add --apply once the plan reads right. Then release the next version."
+      "$BUILD_VERSION is already published on Maven Central (all ${#PRESENT[@]} coordinate(s)), but ${tag} is not fully recorded here. This is octopus-base#189: an earlier run published and then died before tagging, so re-dispatching cannot work — Central refuses a version that exists. Recovery: from an octopus-base checkout run .github/scripts/recover-release.sh ${GITHUB_REPOSITORY} ${BUILD_VERSION} <built-commit> ${present_csv} — it asks Central itself and then completes the tag, the release and the release-log entry, in that order. The built commit is the 'Built commit' annotation on the failed run's page; the current head is usually NOT it, and on a resumed run that annotation points at the earlier run instead. The first invocation only plans; add --apply once the plan reads right. Then release the next version.${routed_note}"
     ;;
   *)
     stop "Version already on Maven Central" \
-      "$BUILD_VERSION is already published on Maven Central (all ${#PRESENT[@]} coordinate(s)), so this release would be rejected at the close step after a full build. Whether it is recorded here could not be determined — check whether tag ${tag}, its GitHub release and the octopus-release-log entry exist: all present means simply release the next version, any missing means octopus-base#189, and .github/scripts/recover-release.sh in octopus-base is what finishes it."
+      "$BUILD_VERSION is already published on Maven Central (all ${#PRESENT[@]} coordinate(s)), so this release would be rejected at the close step after a full build. Whether it is recorded here could not be determined — check whether tag ${tag}, its GitHub release and the octopus-release-log entry exist: all present means simply release the next version, any missing means octopus-base#189, and .github/scripts/recover-release.sh in octopus-base is what finishes it.${routed_note}"
     ;;
 esac

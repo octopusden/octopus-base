@@ -15,6 +15,9 @@
 #   RUNNER_TEMP       scratch directory (default /tmp)
 #   LISTING_TIMEOUT   seconds the Gradle listing may take (default 300)
 #   DRY_RUN, GH_TOKEN passed through to central-preflight.sh
+#   OCTOPUS_GITHUB_PACKAGES_PUBLICATIONS
+#                     inherited by the listing, which leaves those publications out
+#                     (see list-publications.init.gradle)
 #
 # Runs from the consumer's checkout, so `./gradlew` is the consumer's wrapper.
 #
@@ -107,6 +110,22 @@ fi
 if skipped="$(grep -F 'not the version being released' "$log" 2>/dev/null)" && [ -n "$skipped" ]; then
   echo "::warning title=Publication at another version::The publication listing skipped $(printf '%s\n' "$skipped" | grep -c .) publication(s) carrying a version other than ${BUILD_VERSION}. They are not checked against Central, and the publication guard will refuse the release after the build unless the version properties reach every project that declares a publication."
   printf '%s\n' "$skipped" | sed 's/^/  /'
+fi
+
+# Not a warning — routing a publication is configuration, not a defect. Printed because the log
+# above is shown only when nothing was listed, and a block that silently lacks a publication the
+# build declares reads like a broken listing.
+if routed="$(grep -F 'routed to GitHub Packages' "$log" 2>/dev/null)" && [ -n "$routed" ]; then
+  echo "Left out as routed to GitHub Packages (they never reach Central):"
+  printf '%s\n' "$routed" | sed 's/^/  /'
+fi
+
+# A routing entry the routing step would reject switches the routed filter off (the init script
+# says why), so every publication was listed. A warning because the release is going to fail on it
+# at "Validate publication routing"; the preflight itself goes on as it would without routing.
+if rejected="$(grep -F 'which the routing step rejects' "$log" 2>/dev/null)" && [ -n "$rejected" ]; then
+  echo "::warning title=Routing list not applied::github-packages-publications has an entry the routing step rejects, so no publication was left out as routed and the preflight checked all of them. 'Validate publication routing' fails on that entry; fix it in the release input."
+  printf '%s\n' "$rejected" | sed 's/^/  /'
 fi
 
 COORDS_FILE="$coords" bash "$HELPER_DIR/central-preflight.sh"
