@@ -76,6 +76,24 @@ Use standard HTTP status codes to indicate the result of the request:
 Return an error as a JSON body with an application error code and a message, next to the HTTP
 status from [1.6](#16-http-status-codes).
 
+**New APIs** (a new service, or a new major version `/rest/api/{n}`) use Problem Details
+([RFC 9457](https://www.rfc-editor.org/rfc/rfc9457.html)): media type `application/problem+json`,
+with the application code in the `errorCode` extension member. In Spring Framework 6, return a
+`ProblemDetail` and set `errorCode` with `setProperty`.
+
+```json
+{
+  "type": "about:blank",
+  "title": "Not Found",
+  "status": 404,
+  "detail": "Component 'my-component' not found",
+  "errorCode": "NOT_FOUND"
+}
+```
+
+**Existing API versions** return the body below, and switch to Problem Details with their next
+major version:
+
 ```json
 {
   "errorCode": "NOT_FOUND",
@@ -83,10 +101,12 @@ status from [1.6](#16-http-status-codes).
 }
 ```
 
-- `errorCode`: a stable string that clients may branch on, such as `NOT_FOUND`,
+In both formats:
+
+- `errorCode` is a stable string that clients may branch on, such as `NOT_FOUND`,
   `ALREADY_EXISTS` or `DMS-40011`. A service documents its codes, for example as an enum in
   its OpenAPI document.
-- `errorMessage`: text for people. Clients must not parse it.
+- `detail` or `errorMessage` is text for people. Clients must not parse it.
 - A service may add fields; clients ignore fields they do not know.
 
 ### 1.8 Use JSON for Responses
