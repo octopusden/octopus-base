@@ -607,6 +607,15 @@ jobs:
 
           HELPER_DIR="$helper" bash "$helper/central-preflight-step.sh"
 
+      # Finish mode only, and before anything is written: the preflight saw each coordinate's pom
+      # on repo1, but Central copies a version file by file, and the Portal step that would wait
+      # for the rest is skipped. Covered by .github/scripts/test/central-files-served-scenarios.sh.
+      - name: Check Central serves every file before finishing
+        if: ${{ steps.preflight.outputs.mode == 'finish' }}
+        env:
+          COORDS_FILE: ${{ runner.temp }}/publication-coords.txt
+        run: bash .octopus-base-helper/.github/scripts/central-files-served.sh
+
       # Derives the routing from the input, so no build script names publish tasks — a misspelled
       # name there disabled nothing silently. Written unconditionally; a blank input is a no-op.
       #
@@ -952,18 +961,36 @@ jobs:
           RELEASE_FLOW: gradle
 
       # Finish mode only. The earlier run may or may not have reached the publish below, and a
-      # GitHub Packages version cannot be published twice, so ask first. Same registry and token
-      # as the publish; fails closed (see the script).
-      # Covered by .github/scripts/test/github-packages-presence-scenarios.sh.
+      # GitHub Packages version cannot be published twice, so ask first — about every file, since a
+      # publish that died part-way leaves the first ones. The list comes from Gradle with exactly
+      # the publish step's environment (every env line below but ROUTED_FILE is that step's, which
+      # preflight-step-scenarios.sh pins): a build may shape its routed publication on
+      # OCTOPUS_GITHUB_PACKAGES_URL, signing adds the .asc files, and the routing script has already
+      # pointed the repository at a shared registry. Fails closed (see the script).
+      # Covered by github-packages-presence-scenarios.sh and publication-routing-fixture.sh.
       - name: Check GitHub Packages before finishing
         id: ghp-presence
         if: ${{ inputs.github-packages-publications != '' && steps.preflight.outputs.mode == 'finish' }}
         env:
           ROUTED_FILE: ${{ runner.temp }}/routed-publications.txt
-          REGISTRY_OVERRIDE: ${{ inputs.github-packages-repository != '' && format('https://maven.pkg.github.com/{0}', inputs.github-packages-repository) || '' }}
+          OCTOPUS_GITHUB_PACKAGES_PUBLICATIONS: ${{ inputs.github-packages-publications }}
+          OCTOPUS_GITHUB_PACKAGES_URL: ${{ inputs.github-packages-repository != '' && format('https://maven.pkg.github.com/{0}', inputs.github-packages-repository) || '' }}
           GITHUB_PACKAGES_USERNAME: ${{ github.repository_owner }}
           GITHUB_PACKAGES_TOKEN: ${{ inputs.github-packages-repository != '' && secrets.OCTOPUS_SHARED_PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
-        run: bash .octopus-base-helper/.github/scripts/github-packages-presence.sh
+          SIGNING_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          SIGNING_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: |
+          set -uo pipefail
+          . .octopus-base-helper/.github/scripts/export-signing-env.sh
+          rm -f "$ROUTED_FILE"
+          # A listing that fails leaves no file, and the check below refuses to guess.
+          OCTOPUS_ROUTED_FILE="$ROUTED_FILE" ./gradlew help -q \
+            --init-script "$RUNNER_TEMP/publication-routing.init.gradle" \
+            --init-script .octopus-base-helper/.github/scripts/list-routed-files.init.gradle \
+            -Dorg.gradle.configureondemand=false -Dorg.gradle.configuration-cache=false \
+            -PbuildVersion="$BUILD_VERSION" -Pversion="$BUILD_VERSION" ||
+            echo "::warning title=Routed publications not listed::Gradle could not list the routed publications' files."
+          bash .octopus-base-helper/.github/scripts/github-packages-presence.sh
 
       # After Central, which fails in far more ways: most failures then happen before anything is
       # written here, leaving nothing to clean up. A package version can be deleted; a Central one

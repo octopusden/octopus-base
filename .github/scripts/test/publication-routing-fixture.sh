@@ -365,6 +365,100 @@ for step in 'Log in to Docker Registry' 'Push to docker registry' 'Publish to So
     "validation is at line $validate_at, after '$step' at line ${at:-?}: a typo in the input reaches that side effect first"
 done
 
+echo "-- a finishing release lists exactly the files the routed publish uploads --"
+# list-routed-files.init.gradle tells github-packages-presence.sh which files make a routed
+# publication complete. The oracle is a real publish with the same environment: whatever Gradle
+# writes into the version directory, minus the checksums the registry computes itself, is what
+# the list must name — a classified jar, the Gradle module, sources, and a signature per file.
+# The fat publication's group follows OCTOPUS_GITHUB_PACKAGES_URL, as octopus-test's does, so the
+# list must be taken with the publish step's environment, not the preflight's.
+LIST_INIT="$root/.github/scripts/list-routed-files.init.gradle"
+oracle="$tmp/oracle"
+mkdir -p "$oracle"
+cat > "$oracle/settings.gradle" <<'G'
+rootProject.name = 'oracle'
+G
+cat > "$oracle/build.gradle" <<'G'
+apply plugin: 'java'
+apply plugin: 'maven-publish'
+apply plugin: 'signing'
+group = 'org.oracle'
+version = '9.9.9-fixture'
+java { withSourcesJar() }
+// Its own jar task, as a boot jar has: two publications signing one file collide on its .asc.
+tasks.register('fatJar', Jar) { archiveClassifier = 'all'; from sourceSets.main.output }
+publishing {
+    publications {
+        register('libJava', MavenPublication) { from components.java }
+        register('fatJava', MavenPublication) {
+            artifactId = 'oracle-fat'
+            if (System.getenv('OCTOPUS_GITHUB_PACKAGES_URL')) { groupId = 'org.oracle.shared' }
+            artifact(tasks.fatJar)
+        }
+    }
+    repositories { maven { name = 'GitHubPackages'; url = uri("${rootDir}/out-github") } }
+}
+// Signed whenever a key is given, as consumers do: with none, the Sign tasks exist but skip.
+signing {
+    required = false
+    def key = findProperty('signingKey')
+    if (key) { useInMemoryPgpKeys(key, findProperty('signingPassword')) }
+    sign publishing.publications
+}
+G
+export GNUPGHOME="$tmp/gnupg"; mkdir -p "$GNUPGHOME"; chmod 700 "$GNUPGHOME"
+gpg --batch --pinentry-mode loopback --passphrase fixture --quick-gen-key 'fixture <fixture@example.invalid>' rsa2048 sign never > "$tmp/gpg.log" 2>&1
+SIGNING_KEY="$(gpg --batch --pinentry-mode loopback --passphrase fixture --armor --export-secret-keys 2>>"$tmp/gpg.log")"
+[ -n "$SIGNING_KEY" ]; check "generates a signing key for the oracle" "gpg could not make a key: $(tail -n 3 "$tmp/gpg.log" | tr '\n' ' ')"
+
+# oracle_run <hub url or ''> [nokey]: lists, then publishes, with the same environment.
+oracle_run() {
+  rm -rf "$oracle/out-github" "$oracle/out-hub" "$oracle/build"; : > "$tmp/routed"
+  local -a envs=(OCTOPUS_GITHUB_PACKAGES_PUBLICATIONS=":libJava,:fatJava" OCTOPUS_GITHUB_PACKAGES_URL="$1")
+  [ "${2:-}" = nokey ] || envs+=(ORG_GRADLE_PROJECT_signingKey="$SIGNING_KEY" ORG_GRADLE_PROJECT_signingPassword=fixture)
+  ( cd "$here/fixture-plugin" && env "${envs[@]}" OCTOPUS_ROUTED_FILE="$tmp/routed" \
+      ./gradlew --project-dir "$oracle" help -q --init-script "$INIT" --init-script "$LIST_INIT" \
+      -Dorg.gradle.configureondemand=false -Dorg.gradle.configuration-cache=false \
+    && env "${envs[@]}" ./gradlew --project-dir "$oracle" publishSelectedPublicationsToGitHubPackages \
+      --init-script "$INIT" -Dorg.gradle.configureondemand=false -Dorg.gradle.configuration-cache=false \
+  ) > "$tmp/log" 2>&1
+}
+# same_files <repo dir> <g:a:v>: the list's files for that coordinate == the files written there.
+same_files() {
+  local dir="$1" gav="$2" g a v
+  IFS=: read -r g a v <<<"$gav"
+  awk -F'\t' -v k="$gav" '$1 == k { n = split($3, f, " "); for (i = 1; i <= n; i++) print f[i] }' "$tmp/routed" | sort > "$tmp/listed"
+  ( cd "$dir/$(printf '%s' "$g" | tr . /)/$a/$v" 2>/dev/null && ls ) | grep -vE '\.(md5|sha1|sha256|sha512)$' | sort > "$tmp/written"
+  [ -s "$tmp/written" ] && cmp -s "$tmp/listed" "$tmp/written" || {
+    echo "    listed:  $(tr '\n' ' ' < "$tmp/listed")"; echo "    written: $(tr '\n' ' ' < "$tmp/written")"; false; }
+}
+
+oracle_run ""
+check "lists and publishes the routed publications" "the listing or the publish failed outright"
+same_files "$oracle/out-github" org.oracle:oracle:9.9.9-fixture; check \
+  "lists every file of a component publication: jar, pom, module, sources, signatures" \
+  "the list differs from what Gradle uploaded, so a publish that died part-way could read as complete"
+same_files "$oracle/out-github" org.oracle:oracle-fat:9.9.9-fixture; check \
+  "lists every file of a classified publication" "the classified jar or its signature is missing from the list"
+grep -q "^org.oracle:oracle-fat:9.9.9-fixture	file:.*/out-github/*	" "$tmp/routed"; check \
+  "names the declared repository when no shared registry is set" "the URL column is not the declared GitHubPackages repository"
+! grep -q '^!' "$tmp/routed"; check "reads every routed publication" "a publication was marked unreadable"
+
+oracle_run "$oracle/out-hub"
+same_files "$oracle/out-hub" org.oracle.shared:oracle-fat:9.9.9-fixture; check \
+  "lists the coordinate the publish step's environment produces" \
+  "the list used the group the build has without OCTOPUS_GITHUB_PACKAGES_URL, so the presence check would ask about the wrong coordinate"
+grep -q "^org.oracle.shared:oracle-fat:9.9.9-fixture	file:.*/out-hub/*	" "$tmp/routed"; check \
+  "names the shared registry the routing script points at" "the URL column is still the declared repository"
+
+# Signing configured but no key: the Sign tasks skip, nothing is signed, and listing a signature
+# anyway would make a complete publication read as partial.
+oracle_run "" nokey
+check "lists and publishes with signing configured but no key" "the unsigned run failed outright"
+same_files "$oracle/out-github" org.oracle:oracle:9.9.9-fixture; check \
+  "lists no signature when nothing is signed" "a .asc was listed that the publish never uploads"
+unset GNUPGHOME
+
 echo
 echo "passed=$pass failed=$fail"
 rm -rf "$tmp"

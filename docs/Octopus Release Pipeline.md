@@ -232,6 +232,7 @@ start publishing to the wrong registry. Covered by
 | Central checksum check | `publish-to-nexus`, no `resume-deployment-id`, not finish mode — **including dry-run** |
 | Publish to Sonatype | not dry-run, `publish-to-nexus`, no `resume-deployment-id`, not finish mode |
 | Publish via Central Portal | not dry-run, `publish-to-nexus`, not finish mode |
+| Check Central serves every file before finishing | finish mode |
 | Check GitHub Packages before finishing | finish mode and `github-packages-publications` non-blank |
 | Publish to GitHub Packages | not dry-run and `github-packages-publications` non-blank — in finish mode only when that check found the publications missing |
 
@@ -286,8 +287,11 @@ breaks is by quietly doing nothing rather than by going red:
 | File | Does |
 |---|---|
 | `central-preflight-step.sh` | Runs the listing under a **300s** ceiling, passing `-Pnexus=true` and the version properties so the set matches what the real upload sends, then hands the result over. |
-| `list-publications.init.gradle` | Produces the coordinates from Gradle's publication model at *configuration* time — no compilation — and filters them to the release version. Leaves out the publications named in `github-packages-publications`, which never reach Central, and names each one with its selector in the step's output; the filter is per publication, so a coordinate that a Central publication still uploads stays listed. The filter applies only when the routing step would accept the whole list: one entry it would reject — unparseable, an unknown project or publication, or a project without a `GitHubPackages` repository — switches it off for every entry, with a *Routing list not applied* warning. Ignoring just that entry would let the valid ones drop their publications, and the coordinates left over could all be on Central, so a typo would surface as "already published" instead of at `Validate publication routing`. The routed publications at the release version go to a second file with their declared repository URL, which finish mode reads; with the filter off it stays empty, and finish mode's GitHub Packages check then refuses rather than guesses. |
-| `github-packages-presence.sh` | Finish mode only: asks GitHub Packages, with the publish step's registry and token, whether the routed publications are there. Publish when none is, skip when all are, fail on anything else. |
+| `list-publications.init.gradle` | Produces the coordinates from Gradle's publication model at *configuration* time — no compilation — and filters them to the release version. Leaves out the publications named in `github-packages-publications`, which never reach Central, and names each one with its selector in the step's output; the filter is per publication, so a coordinate that a Central publication still uploads stays listed. The filter applies only when the routing step would accept the whole list: one entry it would reject — unparseable, an unknown project or publication, or a project without a `GitHubPackages` repository — switches it off for every entry, with a *Routing list not applied* warning. Ignoring just that entry would let the valid ones drop their publications, and the coordinates left over could all be on Central, so a typo would surface as "already published" instead of at `Validate publication routing`. |
+| `central-files-served.sh` | Finish mode only: requires repo1 to serve every file of every listed coordinate — the file set `portal-publish.sh` waits for, from `repo1-files.sh` — before the run tags anything. A missing file means re-dispatch later; a packaging with no known file set is a refusal that points at `recover-release.sh`. |
+| `repo1-files.sh` | Sourced by `portal-publish.sh` and `central-files-served.sh`: the files a coordinate must have on repo1 (pom; for a jar packaging also jar, sources and javadoc, for `atlassian-plugin`, `bundle` and `maven-plugin` jar and sources; the Gradle module when the pom announces one; an `.asc` each), read from the coordinate's pom. |
+| `list-routed-files.init.gradle` | Finish mode only: lists the files "Publish to GitHub Packages" would upload for each routed publication, with the repository URL, from the publish tasks the routing script selected. Run with exactly that step's environment, so a build that shapes its routed publication on `OCTOPUS_GITHUB_PACKAGES_URL`, or signs it, is listed as it will be published. Compared with a real publish in `publication-routing-fixture.sh`. |
+| `github-packages-presence.sh` | Finish mode only: asks GitHub Packages, with the publish step's token, for every listed file of every routed publication. Publish when no file of any is there, skip when all files of all are, fail on anything else — a publish that died part-way leaves the first files. |
 | `central-preflight.sh` | HEADs each coordinate on repo1 within a **90s** budget for the sweep as a whole, and decides. |
 
 The listing is essentially the whole cost: on the canary the repo1 sweep measured **0.09s** and
@@ -814,12 +818,26 @@ otherwise it stops as before and says which one failed:
 
 In finish mode the run builds and uploads nothing: the Gradle build, the docker build and push
 (the image was pushed before the upload, by the run that died), the guard, the checksum check,
-Sonatype and the Portal are skipped. It publishes the routed GitHub Packages publications if they
-are missing — asking the registry first, because a version there cannot be published twice, and
-failing rather than guessing if it does not answer or only some are there — then creates the tag
-at `commit-hash` and the release, and the run ends green so registration follows as usual. The routed publications are built from source by that run, from the same commit, not taken from the run that died.
+Sonatype and the Portal are skipped. Before anything else it requires repo1 to serve **every file**
+of the version — jar, sources, javadoc, Gradle module, signatures — not only the poms the preflight
+saw, since Central copies a version file by file and the Portal step that would wait for them is
+skipped; a missing file fails the run with nothing done, and a later re-dispatch finishes it. It
+then publishes the routed GitHub Packages publications if they are missing — asking the registry
+first about each file Gradle would upload, because a version there cannot be published twice and
+a publish that died part-way leaves the first files, and failing rather than guessing if it does
+not answer or the publication is only partly there — then creates the tag at `commit-hash` and the
+release, and the run ends green so registration follows as usual. The routed publications are built from source by that run, from the same commit, not taken from the run that died.
 
 **The run trusts `commit-hash`.** Nothing compares it with the commit the earlier run built; it is the commit the dispatch names for that version, and the tag goes there. A re-dispatch of the same version with another commit would tag, release and register code that was never published to Central.
+
+**The order in `octopus-release-log` is checked once, not held.** The newer-tag condition is read
+when the preflight runs; registration comes later, asynchronously (`check-and-register` on the
+finished run, or the dispatch to `octopus-release-log`). A newer version of the same component
+that registers in between still ends up below the finished one, because the receiving workflow
+prepends. The window is the minutes between the preflight and registration; nothing in this
+repository can close it, since only the receiver could insert in order. If it happens, the fix
+is the one for any misordered entry: move the line in the component's file in
+`octopus-release-log`.
 
 Re-dispatch **only once Central serves every artifact** of the version. Before that the preflight
 sees the version free or partly published and the run uploads it again, which Central refuses.

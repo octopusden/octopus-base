@@ -137,9 +137,9 @@ project(':sub') {
 }
 G
 routed_list() { # <selectors> [<projects declaring GitHubPackages>, default :sub]
-  : > "$tmp/coords"; rm -f "$tmp/routed"
-  ( cd "$FIXTURE" && OCTOPUS_COORDS_FILE="$tmp/coords" OCTOPUS_RELEASE_VERSION="${RV:-7.7.7}" \
-      OCTOPUS_GITHUB_PACKAGES_PUBLICATIONS="$1" OCTOPUS_ROUTED_FILE="$tmp/routed" \
+  : > "$tmp/coords"
+  ( cd "$FIXTURE" && OCTOPUS_COORDS_FILE="$tmp/coords" OCTOPUS_RELEASE_VERSION=7.7.7 \
+      OCTOPUS_GITHUB_PACKAGES_PUBLICATIONS="$1" \
       ./gradlew --project-dir "$multi" help -q --init-script "$INIT" \
       -Dorg.gradle.configureondemand=false -Dorg.gradle.configuration-cache=false \
       -PfixtureVersion=7.7.7 -PghRepoIn="${2-:sub}" ) > "$tmp/log" 2>&1
@@ -163,24 +163,6 @@ grep -qF "org.fixture.sub:sub:7.7.7 (:sub:subFat) - routed to GitHub Packages" "
 ! grep -q "routing step rejects" "$tmp/log"; check \
   "a routing list that the routing step accepts is applied without a warning" "a valid list was reported as rejected"
 
-# What a finishing release asks GitHub Packages about: every routed publication at the release
-# version, with the URL its project declares. Both routed publications are there — the one
-# sharing a coordinate with a Central publication too, since it is published separately.
-printf 'org.fixture.sub:sub:7.7.7\t%s\n' "$(cd "$multi" && pwd -P)/gh-packages" > "$tmp/want-routed"
-printf 'org.fixture.sub:sub-extra:7.7.7\t%s\n' "$(cd "$multi" && pwd -P)/gh-packages" >> "$tmp/want-routed"
-sed 's#\tfile:\(/[^/]\)#\t\1#; s#/$##' "$tmp/routed" 2>/dev/null | sort > "$tmp/got-routed"
-sort -o "$tmp/want-routed" "$tmp/want-routed"
-cmp -s "$tmp/want-routed" "$tmp/got-routed"; check \
-  "writes each routed publication with its declared repository URL" "the routed file is not what a finishing release needs: $(tr '\t\n' '  ' < "$tmp/routed" 2>/dev/null)"
-
-RV=8.8.8 routed_list ' :sub:subFat , :sub:subExtra '
-[ -f "$tmp/routed" ] && [ ! -s "$tmp/routed" ]; check \
-  "writes no routed publication at another version" "a routed publication at a version other than the release was written — finishing would ask about, or publish, the wrong version"
-
-routed_list ''
-[ -f "$tmp/routed" ] && [ ! -s "$tmp/routed" ]; check \
-  "writes an empty routed file when nothing is routed" "the routed file is missing or not empty with no routing"
-
 # A typo next to valid selectors. Ignoring only the typo lets the valid ones drop their
 # publications, and the coordinates left over can all be on Central: the preflight then stops
 # with "already published" before the routing step can report the typo.
@@ -191,8 +173,6 @@ grep -q "has :sub:subExtar, which the routing step rejects" "$tmp/log"; check \
   "names the selector that switched the filter off" "the listing did not say why nothing was left out as routed"
 ! grep -q "routed to GitHub Packages" "$tmp/log"; check \
   "reports nothing as routed when the filter is off" "a publication was reported as routed although it was listed"
-[ -f "$tmp/routed" ] && [ ! -s "$tmp/routed" ]; check \
-  "writes no routed publication when the filter is off" "a routed publication was written although the listing kept it — finishing would skip or publish on a list the routing step rejects"
 
 routed_list 'subExtra,:sub:,:nope:subExtra'
 grep -qxF 'org.fixture.sub:sub-extra' "$tmp/coords"; check \

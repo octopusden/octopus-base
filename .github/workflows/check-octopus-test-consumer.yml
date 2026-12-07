@@ -181,6 +181,9 @@ jobs:
       - name: GitHub Packages presence scenarios
         shell: bash
         run: bash .github/scripts/test/github-packages-presence-scenarios.sh
+      - name: Central files served scenarios
+        shell: bash
+        run: bash .github/scripts/test/central-files-served-scenarios.sh
       # The publication guard decides what may reach an immutable public repository and had no
       # tests before the version refusal was added to it. Fixtures are local-repository trees, so
       # no Gradle is needed.

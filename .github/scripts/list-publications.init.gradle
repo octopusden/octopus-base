@@ -37,21 +37,12 @@
 // routing validation step does not, so a build that declares GitHubPackages only under `nexus`
 // would still be judged differently. None of the repositories that route a publication does.
 //
-// The routed publications at the release version are also written, when OCTOPUS_ROUTED_FILE is
-// set, as `group:artifact:version<TAB>repository URL` — the URL the project declares for
-// GitHubPackages. A finishing release (central-preflight.sh, finish mode) asks that registry
-// whether each one is already there before publishing: a GitHub Packages version is immutable,
-// so publishing one that exists fails the run. Written here because only Gradle knows the
-// coordinates and the declared URL; the workflow overrides the URL when it names a shared
-// registry, exactly as the routing init script does.
-//
 // Covered by .github/scripts/test/list-publications-fixture.sh, which runs this against a
 // real java-gradle-plugin + maven-publish build.
 def out = new File(System.getenv('OCTOPUS_COORDS_FILE'))
 def want = System.getenv('OCTOPUS_RELEASE_VERSION')
 def selectors = (System.getenv('OCTOPUS_GITHUB_PACKAGES_PUBLICATIONS') ?: '').split(',')
         .collect { it.trim() }.findAll { it }
-def routedOut = System.getenv('OCTOPUS_ROUTED_FILE') ? new File(System.getenv('OCTOPUS_ROUTED_FILE')) : null
 gradle.projectsEvaluated { g ->
     // buildSrc and included builds run this too; they publish nothing the release uploads, and
     // the routing step skips them the same way. Without this they would write the file first.
@@ -82,7 +73,6 @@ gradle.projectsEvaluated { g ->
         routed = [] as Set
     }
     def seen = new LinkedHashSet<String>()
-    def routedSeen = new LinkedHashSet<String>()
     g.rootProject.allprojects.each { proj ->
         def publishing = proj.extensions.findByName('publishing')
         if (publishing == null) return
@@ -91,9 +81,6 @@ gradle.projectsEvaluated { g ->
             if (routed.contains("${proj.path}|${pub.name}".toString())) {
                 def selector = (proj.path == ':' ? ':' : "${proj.path}:") + pub.name
                 println "skipping ${pub.groupId}:${pub.artifactId}:${pub.version} (${selector}) - routed to GitHub Packages, not Central"
-                if (pub.version == want) {
-                    routedSeen << "${pub.groupId}:${pub.artifactId}:${pub.version}\t${publishing.repositories.findByName('GitHubPackages').url}".toString()
-                }
                 return
             }
             if (pub.version == want) {
@@ -104,5 +91,4 @@ gradle.projectsEvaluated { g ->
         }
     }
     out.withWriter('UTF-8') { w -> seen.each { w.writeLine(it) } }
-    routedOut?.withWriter('UTF-8') { w -> routedSeen.each { w.writeLine(it) } }
 }

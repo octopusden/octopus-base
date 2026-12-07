@@ -1,0 +1,59 @@
+// Finish mode only: which files would "Publish to GitHub Packages" upload, and where?
+//
+// Applied AFTER the publication routing init script, in a configuration-only run with exactly the
+// publish step's environment: OCTOPUS_GITHUB_PACKAGES_URL (a build may shape its routed
+// publication on it — octopus-test moves it to another group), the signing variables and the
+// version properties, and no -Pnexus. So it sees the publish tasks the routing script selected,
+// with the repository URL that script already pointed at a shared registry, and nothing has to
+// be re-derived from the input.
+//
+// The files are the ones Gradle's Maven publisher uploads for each publication: the main
+// artifact, the pom, then every additional artifact — classified jars, the Gradle module,
+// signatures (AbstractMavenPublisher.publishArtifactsAndMetadata). Taken from the same
+// normalised publication the publisher reads, because an upload that dies part-way leaves the
+// first of them in place, and a check of the pom alone then reads a broken publication as
+// complete. maven-metadata.xml is left out: it sits beside the versions, not in one.
+//
+// Writes OCTOPUS_ROUTED_FILE: `group:artifact:version<TAB>repository URL<TAB>file file ...` per
+// publication. A publication whose files it cannot read gets `!<TAB>name` instead, and
+// github-packages-presence.sh fails on that line rather than check fewer publications.
+//
+// Covered by .github/scripts/test/publication-routing-fixture.sh, which compares the list with
+// what a real routed publish writes. Checksums (.md5, .sha*) are not listed (see
+// github-packages-presence.sh).
+def out = new File(System.getenv('OCTOPUS_ROUTED_FILE'))
+gradle.projectsEvaluated { g ->
+    // As the routing script: buildSrc and included builds publish nothing the release uploads.
+    if (gradle.parent != null) { return }
+    def lines = []
+    def selected = g.rootProject.tasks.findByName('publishSelectedPublicationsToGitHubPackages')
+    if (selected == null) {
+        println "routed files: the routing init script did not run before this one - nothing listed"
+    } else {
+        def tasks = selected.dependsOn.flatten().findAll {
+            it instanceof org.gradle.api.publish.maven.tasks.PublishToMavenRepository
+        }
+        tasks.each { t ->
+            def pub = t.publication
+            try {
+                def norm = pub.asNormalisedPublication()
+                def files = ([norm.mainArtifact, norm.pomArtifact] + (norm.additionalArtifacts as List))
+                        .findAll { it != null }
+                        .collect { a -> "${norm.artifactId}-${norm.version}${a.classifier ? '-' + a.classifier : ''}.${a.extension}".toString() }
+                // Older Gradle (6.x) leaves a signature out of the normalised publication while its
+                // file does not exist yet, which in a configuration-only run is always. So add one
+                // per file whenever this publication's Sign task will sign: enabled, with a key.
+                def sign = t.project.tasks.findByName("sign${pub.name.capitalize()}Publication")
+                if (sign instanceof org.gradle.plugins.signing.Sign && sign.enabled && sign.signatory != null) {
+                    files += files.findAll { !it.endsWith('.asc') }.collect { "${it}.asc".toString() }
+                }
+                files = files.unique()
+                lines << "${norm.groupId}:${norm.artifactId}:${norm.version}\t${t.repository.url}\t${files.join(' ')}".toString()
+            } catch (Exception e) {
+                println "routed files: cannot read the files of ${pub.name} (${e.class.simpleName}: ${e.message}) - not listed"
+                lines << "!\t${pub.name}".toString()
+            }
+        }
+    }
+    out.withWriter('UTF-8') { w -> lines.each { w.writeLine(it) } }
+}
