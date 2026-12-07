@@ -26,6 +26,8 @@
 #                      named in a stop, because recover-release.sh does not publish them
 #   FLOW_TYPE          the release workflow's flow-type; only "hybrid" can finish (below)
 #   GITHUB_OUTPUT      where `mode=finish` is written (the step's output file)
+#   LISTING_FAILED     "1" when the coordinate listing failed or timed out: what it wrote
+#                      may be only part of the set, so finish mode is refused (below)
 #
 # Exit 0 = start the release, 1 = do not. Exit 0 with `mode=finish` written to GITHUB_OUTPUT =
 # start it in finish mode: an earlier run of THIS version published to Central and died before
@@ -249,6 +251,12 @@ version_gt() { # <a> <b> → true when a > b; both dot-separated non-negative in
   return 1
 }
 finish_blocker() {
+  # Finishing skips the upload, so the listed coordinates must be ALL of them: a listing that
+  # failed after writing part of the set would let a missing publication be tagged and
+  # registered as released.
+  if [ "${LISTING_FAILED:-}" = "1" ]; then
+    echo "the publication listing failed, so the listed coordinates may not be all of them"; return
+  fi
   if [ "${FLOW_TYPE:-}" != "hybrid" ]; then
     echo "this is not a hybrid-flow release, so the commit the earlier run built is not known here"; return
   fi

@@ -60,7 +60,7 @@ rm -f "$coords"
 log="$RUNNER_TEMP/list-publications.log"
 
 # `timeout` because this is the dominant cost in a step whose entire justification is being
-# cheaper than the build it replaces: `gradlew help` pays cold daemon start, full
+# cheaper than the build it replaces: the listing task pays cold daemon start, full
 # configuration and any configuration-time dependency resolution. A non-zero exit already
 # falls open; without a ceiling a stall does not, and a stall is the one failure that would
 # make this check cost more than the build it exists to save.
@@ -87,13 +87,16 @@ else
 fi
 
 if ! OCTOPUS_COORDS_FILE="$coords" OCTOPUS_RELEASE_VERSION="$BUILD_VERSION" \
-     ${bounded[@]+"${bounded[@]}"} ./gradlew help -q \
+     ${bounded[@]+"${bounded[@]}"} ./gradlew octopusListPublications -q \
        --init-script "$HELPER_DIR/list-publications.init.gradle" \
        -Dorg.gradle.configureondemand=false \
        -Dorg.gradle.configuration-cache=false \
        -Pnexus=true -PbuildVersion="$BUILD_VERSION" -Pversion="$BUILD_VERSION" \
        > "$log" 2>&1; then
   echo "::warning title=Publication listing failed::Could not list the publication coordinates (timed out, or Gradle exited non-zero — see below); the preflight will report that it could not check."
+  # Whatever it wrote may be part of the set: enough for the ordinary check, which only ever
+  # stops on what it found, never enough to finish a release on (central-preflight.sh).
+  export LISTING_FAILED=1
 fi
 
 if [ -s "$coords" ]; then

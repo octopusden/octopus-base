@@ -95,9 +95,10 @@ GRADLEW='[ "$OCTOPUS_RELEASE_VERSION" = "2.0.105" ] || { echo "wrong version: $O
 printf "org.octopusden.octopus:client\n" > "$OCTOPUS_COORDS_FILE"' \
   run "tells Gradle which version is being released" 0 "the version is free" "wrong version"
 GRADLEW='case "$*" in *"list-publications.init.gradle"*) : ;; *) echo "no init script: $*"; exit 3 ;; esac
+case "$1" in octopusListPublications) : ;; *) echo "not the listing task: $*"; exit 3 ;; esac
 case "$*" in *-Pnexus=true*) : ;; *) echo "publications not shaped like the real upload: $*"; exit 3 ;; esac
 printf "org.octopusden.octopus:client\n" > "$OCTOPUS_COORDS_FILE"' \
-  run "applies the init script and the real upload's properties" 0 "the version is free" "no init script|not shaped"
+  run "runs the listing task with the init script and the real upload's properties" 0 "the version is free" "no init script|not shaped|not the listing task"
 
 echo "-- the listing fails, stalls, or produces nothing -------------------------"
 GRADLEW='echo "BUILD FAILED: something in the consumer build"; exit 1' \
@@ -173,6 +174,11 @@ WANT_MODE=mode=finish REPO=octopusden/x FLOW=hybrid GRADLEW="$WRITES_ONE" REPO1_
   run "hands finish mode to the workflow" 0 "Finishing an earlier release" "::error"
 REPO=octopusden/x FLOW=public GRADLEW="$WRITES_ONE" REPO1_CODES=200 \
   run "the flow type reaches the decision" 1 "not a hybrid-flow release"
+# A listing that wrote part of the set and then failed is enough to warn about what it found,
+# never enough to skip the upload on: a publication it never reached could be missing.
+REPO=octopusden/x FLOW=hybrid GRADLEW="$WRITES_ONE
+echo 'BUILD FAILED after the listing'; exit 1" REPO1_CODES=200 \
+  run "does not finish from a listing that failed after writing" 1 "cannot finish it, because the publication listing failed" "Finishing an earlier release"
 
 echo "-- finish mode skips every step that builds or uploads -------------------"
 # No canary reaches finish mode (a dry run never sets it), so the step conditions are pinned

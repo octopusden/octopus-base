@@ -195,6 +195,9 @@ TAG_STATE=yes RELEASE_STATE=yes env_finish \
   run "does not finish a version that is fully recorded" 1 "Version already released" "Finishing"
 TAG_STATE=fail env_finish \
   run "does not finish when the recorded state is unknown" 1 "could not be determined" "Finishing"
+LISTING_FAILED=1 env_finish \
+  run "does not finish from a failed listing: what it wrote may be only part of the set" 1 \
+  "cannot finish it, because the publication listing failed" "Finishing"
 TAGS='v2.0.104 v2.0.106' env_finish \
   run "does not finish when a newer version has shipped (release-log order)" 1 "v2.0.106 has shipped since.*top of octopus-release-log"
 TAGS='v2.1.0' env_finish \

@@ -33,7 +33,7 @@ list() {
   local want="$1" built="$2"; shift 2
   : > "$tmp/coords"
   ( cd "$FIXTURE" && OCTOPUS_COORDS_FILE="$tmp/coords" OCTOPUS_RELEASE_VERSION="$want" \
-      ./gradlew help -q --init-script "$INIT" \
+      ./gradlew octopusListPublications -q --init-script "$INIT" \
       -Dorg.gradle.configureondemand=false -Dorg.gradle.configuration-cache=false \
       -Pnexus=true -PbuildVersion="$built" -Pversion="$built" "$@" ) > "$tmp/log" 2>&1
 }
@@ -102,7 +102,7 @@ allprojects {
 G
 : > "$tmp/coords"
 ( cd "$FIXTURE" && OCTOPUS_COORDS_FILE="$tmp/coords" OCTOPUS_RELEASE_VERSION=7.7.7 \
-    ./gradlew --project-dir "$multi" help -q --init-script "$INIT" \
+    ./gradlew --project-dir "$multi" octopusListPublications -q --init-script "$INIT" \
     -Dorg.gradle.configureondemand=false -Dorg.gradle.configuration-cache=false \
     -PfixtureVersion=7.7.7 ) > "$tmp/log" 2>&1
 
@@ -140,7 +140,7 @@ routed_list() { # <selectors> [<projects declaring GitHubPackages>, default :sub
   : > "$tmp/coords"
   ( cd "$FIXTURE" && OCTOPUS_COORDS_FILE="$tmp/coords" OCTOPUS_RELEASE_VERSION=7.7.7 \
       OCTOPUS_GITHUB_PACKAGES_PUBLICATIONS="$1" \
-      ./gradlew --project-dir "$multi" help -q --init-script "$INIT" \
+      ./gradlew --project-dir "$multi" octopusListPublications -q --init-script "$INIT" \
       -Dorg.gradle.configureondemand=false -Dorg.gradle.configuration-cache=false \
       -PfixtureVersion=7.7.7 -PghRepoIn="${2-:sub}" ) > "$tmp/log" 2>&1
 }
@@ -205,6 +205,19 @@ grep -qF "(:fixture-root) - routed to GitHub Packages" "$tmp/log"; check \
 routed_list '::fixture-root,::fixture-rootTwin' ':'
 ! grep -qxF 'org.fixture.fixture-root:fixture-root' "$tmp/coords"; check \
   "routes a '::name' selector as the routing step does" "a selector the routing step accepts and routes was kept — the filter compared raw strings instead of the parsed project and name"
+
+echo "-- a publication the build adds after the init script's callbacks -------"
+# The build's own projectsEvaluated runs after an init script's: a listing taken in a callback
+# there misses this publication, and finish mode would then tag a release whose coordinate it
+# never asked Central about. The listing task runs after the whole configuration.
+cat >> "$multi/build.gradle" <<'G'
+gradle.projectsEvaluated {
+    project(':sub').publishing.publications.register('subLate', MavenPublication) { artifactId = 'sub-late' }
+}
+G
+routed_list ''
+grep -qxF 'org.fixture.sub:sub-late' "$tmp/coords"; check \
+  "lists a publication the build adds in its own projectsEvaluated" "the late publication is missing: the list was taken before the build finished configuring"
 
 echo "-- publications at another version ----------------------------------------"
 # The build is at 9.9.9-fixture; the release claims to be releasing 1.2.3. Nothing matches.
