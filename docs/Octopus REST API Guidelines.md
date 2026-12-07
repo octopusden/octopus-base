@@ -108,11 +108,16 @@ existing versions use this body:
 }
 ```
 
+An existing version whose body has no `errorCode` may add it as an extra field at any time; until
+then its clients keep reading the code where they do today.
+
 In both formats:
 
 - `errorCode` is a stable string that clients may branch on, such as `NOT_FOUND`,
   `ALREADY_EXISTS` or `DMS-40011`. A service documents its codes, for example as an enum in
   its OpenAPI document.
+- The set of `errorCode` values is open. Adding a code is a compatible change; clients treat a
+  code they do not know as a missing one and fall back to the HTTP status.
 - `detail` or `errorMessage` is text for people. Clients must not parse it.
 - A service may add fields; clients ignore fields they do not know.
 - Not every error carries `errorCode`: framework responses (Spring's own 405, 415 or validation
