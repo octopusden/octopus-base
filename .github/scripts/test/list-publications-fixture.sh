@@ -115,6 +115,97 @@ grep -qxF 'org.fixture.sub:sub' "$tmp/coords"; check \
 [ "$(wc -l < "$tmp/coords" | tr -d ' ')" = "2" ]; check \
   "lists exactly the two coordinates this release would upload" "the line count is not 2, so a duplicate, the pinned publication or the Ivy publication leaked in"
 
+echo "-- publications routed to GitHub Packages ---------------------------------"
+# Same multi-project build. `:sub:subFat` is routed and shares group:artifact with the CENTRAL
+# publication `:sub:sub`, as a thin and a fat jar do; `:sub:subExtra` is routed and has a
+# coordinate of its own. The routed-only coordinate must go, the shared one must stay.
+# The GitHubPackages repository is declared only in the projects named by -PghRepoIn, because
+# whether a project declares one decides whether its selector routes anything at all.
+cat >> "$multi/build.gradle" <<'G'
+allprojects {
+    if ((findProperty('ghRepoIn') ?: '').toString().split(',').contains(project.path)) {
+        publishing.repositories { maven { name = 'GitHubPackages'; url = uri("${rootDir}/gh-packages") } }
+    }
+}
+project(':sub') {
+    publishing {
+        publications {
+            register('subFat', MavenPublication) { artifactId = 'sub' }
+            register('subExtra', MavenPublication) { artifactId = 'sub-extra' }
+        }
+    }
+}
+G
+routed_list() { # <selectors> [<projects declaring GitHubPackages>, default :sub]
+  : > "$tmp/coords"
+  ( cd "$FIXTURE" && OCTOPUS_COORDS_FILE="$tmp/coords" OCTOPUS_RELEASE_VERSION=7.7.7 \
+      OCTOPUS_GITHUB_PACKAGES_PUBLICATIONS="$1" \
+      ./gradlew --project-dir "$multi" help -q --init-script "$INIT" \
+      -Dorg.gradle.configureondemand=false -Dorg.gradle.configuration-cache=false \
+      -PfixtureVersion=7.7.7 -PghRepoIn="${2-:sub}" ) > "$tmp/log" 2>&1
+}
+
+routed_list ''
+grep -qxF 'org.fixture.sub:sub-extra' "$tmp/coords"; check \
+  "lists a routable publication when nothing is routed" "the fixture's extra publication is missing, so the routed cases below prove nothing"
+
+routed_list ' :sub:subFat , :sub:subExtra '
+! grep -qxF 'org.fixture.sub:sub-extra' "$tmp/coords"; check \
+  "leaves out a publication routed to GitHub Packages" "a routed publication was listed — it never reaches Central, so every repeat release reads as a partial overlap and runs a full build"
+grep -qxF 'org.fixture.sub:sub' "$tmp/coords"; check \
+  "keeps a coordinate that a Central publication still uploads" "a coordinate shared by a routed and a Central publication was dropped — this direction can produce a false 'all published' and stop a valid release"
+grep -qxF 'org.fixture.fixture-root:fixture-root' "$tmp/coords"; check \
+  "keeps the other projects' publications" "routing in one project removed publications elsewhere"
+grep -qF "org.fixture.sub:sub-extra:7.7.7 (:sub:subExtra) - routed to GitHub Packages" "$tmp/log"; check \
+  "names the selector of each publication it dropped as routed" "the skip line lacks the selector — with a thin and a fat jar on one coordinate, the log cannot say which publication was routed"
+grep -qF "org.fixture.sub:sub:7.7.7 (:sub:subFat) - routed to GitHub Packages" "$tmp/log"; check \
+  "names a routed publication whose coordinate stays listed" "the routed fat jar sharing the Central coordinate was not named"
+! grep -q "routing step rejects" "$tmp/log"; check \
+  "a routing list that the routing step accepts is applied without a warning" "a valid list was reported as rejected"
+
+# A typo next to valid selectors. Ignoring only the typo lets the valid ones drop their
+# publications, and the coordinates left over can all be on Central: the preflight then stops
+# with "already published" before the routing step can report the typo.
+routed_list ':sub:subFat,:sub:subExtra,:sub:subExtar'
+grep -qxF 'org.fixture.sub:sub-extra' "$tmp/coords"; check \
+  "a rejected selector switches the routed filter off for every selector" "a valid selector dropped its publication next to a typo — the preflight can then stop on 'already published' instead of the routing step reporting the typo"
+grep -q "has :sub:subExtar, which the routing step rejects" "$tmp/log"; check \
+  "names the selector that switched the filter off" "the listing did not say why nothing was left out as routed"
+! grep -q "routed to GitHub Packages" "$tmp/log"; check \
+  "reports nothing as routed when the filter is off" "a publication was reported as routed although it was listed"
+
+routed_list 'subExtra,:sub:,:nope:subExtra'
+grep -qxF 'org.fixture.sub:sub-extra' "$tmp/coords"; check \
+  "acts on no selector that is not project-qualified or names another project" "a malformed or foreign selector dropped a publication — the routing step rejects those, this listing must not act on them"
+grep -qF "has subExtra, :sub:, :nope:subExtra, which the routing step rejects" "$tmp/log"; check \
+  "names every rejected selector" "a malformed or foreign selector was not named"
+[ -s "$tmp/coords" ]; check \
+  "a malformed selector does not break the listing" "the listing wrote nothing — the preflight would silently do nothing"
+
+routed_list ':sub:subExtra' ''
+grep -qxF 'org.fixture.sub:sub-extra' "$tmp/coords"; check \
+  "keeps a publication whose project declares no GitHubPackages repository" "a selector the routing step rejects dropped a publication — the preflight would then say 'already on Central' instead of the real configuration error"
+
+# Valid in :sub, but the root project declares no GitHubPackages repository: the whole list is off.
+routed_list ':sub:subExtra,:fixture-root'
+grep -qxF 'org.fixture.sub:sub-extra' "$tmp/coords"; check \
+  "a selector in a project without GitHubPackages switches the filter off for the valid ones too" "the valid selector still dropped its publication"
+
+# The root project's selectors have no path before the colon (cut == 0). Both of its publications
+# share one coordinate, so the coordinate goes only when both are routed.
+routed_list ':fixture-root,:fixture-rootTwin' ':'
+! grep -qxF 'org.fixture.fixture-root:fixture-root' "$tmp/coords"; check \
+  "routes the root project's publications" "a ':name' selector did not match the root project"
+grep -qxF 'org.fixture.sub:sub-extra' "$tmp/coords"; check \
+  "a root selector leaves subprojects alone" "a root-project selector dropped a subproject's publication"
+grep -qF "(:fixture-root) - routed to GitHub Packages" "$tmp/log"; check \
+  "names a root project's publication by its ':name' selector" "the root selector was printed with a doubled colon or not at all"
+
+# The routing step reads `::name` as the root project too (path before the last colon is `:`).
+routed_list '::fixture-root,::fixture-rootTwin' ':'
+! grep -qxF 'org.fixture.fixture-root:fixture-root' "$tmp/coords"; check \
+  "routes a '::name' selector as the routing step does" "a selector the routing step accepts and routes was kept — the filter compared raw strings instead of the parsed project and name"
+
 echo "-- publications at another version ----------------------------------------"
 # The build is at 9.9.9-fixture; the release claims to be releasing 1.2.3. Nothing matches.
 list 1.2.3 9.9.9-fixture
