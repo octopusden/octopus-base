@@ -984,7 +984,7 @@ jobs:
           . .octopus-base-helper/.github/scripts/export-signing-env.sh
           rm -f "$ROUTED_FILE"
           # A listing that fails leaves no file, and the check below refuses to guess.
-          OCTOPUS_ROUTED_FILE="$ROUTED_FILE" ./gradlew help -q \
+          OCTOPUS_ROUTED_FILE="$ROUTED_FILE" ./gradlew octopusListRoutedFiles -q \
             --init-script "$RUNNER_TEMP/publication-routing.init.gradle" \
             --init-script .octopus-base-helper/.github/scripts/list-routed-files.init.gradle \
             -Dorg.gradle.configureondemand=false -Dorg.gradle.configuration-cache=false \

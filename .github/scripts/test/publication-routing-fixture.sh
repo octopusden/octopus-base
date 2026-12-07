@@ -398,6 +398,12 @@ publishing {
     }
     repositories { maven { name = 'GitHubPackages'; url = uri("${rootDir}/out-github") } }
 }
+// Added once every project is evaluated, by the build's own callback, which runs after an init
+// script's: a listing taken in a configuration callback would miss this jar.
+gradle.projectsEvaluated {
+    def late = tasks.create('lateJar', Jar) { archiveClassifier = 'late'; from sourceSets.main.output }
+    publishing.publications.libJava.artifact(late)
+}
 // Signed whenever a key is given, as consumers do: with none, the Sign tasks exist but skip.
 signing {
     required = false
@@ -417,7 +423,7 @@ oracle_run() {
   local -a envs=(OCTOPUS_GITHUB_PACKAGES_PUBLICATIONS=":libJava,:fatJava" OCTOPUS_GITHUB_PACKAGES_URL="$1")
   [ "${2:-}" = nokey ] || envs+=(ORG_GRADLE_PROJECT_signingKey="$SIGNING_KEY" ORG_GRADLE_PROJECT_signingPassword=fixture)
   ( cd "$here/fixture-plugin" && env "${envs[@]}" OCTOPUS_ROUTED_FILE="$tmp/routed" \
-      ./gradlew --project-dir "$oracle" help -q --init-script "$INIT" --init-script "$LIST_INIT" \
+      ./gradlew --project-dir "$oracle" octopusListRoutedFiles -q --init-script "$INIT" --init-script "$LIST_INIT" \
       -Dorg.gradle.configureondemand=false -Dorg.gradle.configuration-cache=false \
     && env "${envs[@]}" ./gradlew --project-dir "$oracle" publishSelectedPublicationsToGitHubPackages \
       --init-script "$INIT" -Dorg.gradle.configureondemand=false -Dorg.gradle.configuration-cache=false \
@@ -436,12 +442,14 @@ same_files() {
 oracle_run ""
 check "lists and publishes the routed publications" "the listing or the publish failed outright"
 same_files "$oracle/out-github" org.oracle:oracle:9.9.9-fixture; check \
-  "lists every file of a component publication: jar, pom, module, sources, signatures" \
+  "lists every file of a component publication: jar, pom, module, sources, signatures, and a jar the build adds late" \
   "the list differs from what Gradle uploaded, so a publish that died part-way could read as complete"
 same_files "$oracle/out-github" org.oracle:oracle-fat:9.9.9-fixture; check \
   "lists every file of a classified publication" "the classified jar or its signature is missing from the list"
 grep -q "^org.oracle:oracle-fat:9.9.9-fixture	file:.*/out-github/*	" "$tmp/routed"; check \
   "names the declared repository when no shared registry is set" "the URL column is not the declared GitHubPackages repository"
+grep -q '	.* oracle-9.9.9-fixture-late.jar' "$tmp/routed"; check \
+  "lists an artifact the build adds in its own projectsEvaluated" "the late jar is missing: the list was taken before the build finished configuring"
 ! grep -q '^!' "$tmp/routed"; check "reads every routed publication" "a publication was marked unreadable"
 
 oracle_run "$oracle/out-hub"

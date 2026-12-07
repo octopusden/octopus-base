@@ -226,7 +226,7 @@ for var in OCTOPUS_GITHUB_PACKAGES_PUBLICATIONS OCTOPUS_GITHUB_PACKAGES_URL GITH
     echo "PASS  the routed listing gets the publish step's $var"; pass=$((pass+1)); else
     echo "FAIL  the routed listing gets the publish step's $var"; fail=$((fail+1)); fi
 done
-for want in 'export-signing-env.sh' 'publication-routing.init.gradle' 'list-routed-files.init.gradle'; do
+for want in 'export-signing-env.sh' 'publication-routing.init.gradle' 'list-routed-files.init.gradle' 'gradlew octopusListRoutedFiles'; do
   if grep -qF -- "$want" "${TMPDIR:-/tmp}/ghp-check.$$"; then echo "PASS  the routed listing uses $want"; pass=$((pass+1)); else
     echo "FAIL  the routed listing uses $want"; fail=$((fail+1)); fi
 done
