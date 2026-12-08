@@ -175,6 +175,15 @@ jobs:
       - name: Preflight step scenarios
         shell: bash
         run: bash .github/scripts/test/preflight-step-scenarios.sh
+      # Finish mode decides whether routed publications are published again, and a GitHub
+      # Packages version cannot be replaced: publish only when none is there, skip only when all
+      # are, fail on anything else.
+      - name: GitHub Packages presence scenarios
+        shell: bash
+        run: bash .github/scripts/test/github-packages-presence-scenarios.sh
+      - name: Central files served scenarios
+        shell: bash
+        run: bash .github/scripts/test/central-files-served-scenarios.sh
       # The publication guard decides what may reach an immutable public repository and had no
       # tests before the version refusal was added to it. Fixtures are local-repository trees, so
       # no Gradle is needed.

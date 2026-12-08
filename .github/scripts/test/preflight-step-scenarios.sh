@@ -52,16 +52,20 @@ run() {
   local out="$STATE_DIR/out.txt" rc ok=true
   ( cd "$ws" && PATH="$here/preflight:$PATH" env "${envs[@]}" \
       LISTING_TIMEOUT="${TIMEOUT:-300}" \
-      DRY_RUN=false GITHUB_REPOSITORY= \
+      DRY_RUN=false GITHUB_REPOSITORY="${REPO:-}" \
       REPO1_CODES="${REPO1_CODES:-404}" \
       EXPECT_COORDS="${EXPECT_COORDS:-org.octopusden.octopus:client}" \
       EXPECT_VERSION="${VERSION:-2.0.105}" \
+      FLOW_TYPE="${FLOW:-}" TAG_STATE="${TAG_STATE:-no}" RELEASE_STATE="${RELEASE_STATE:-no}" TAGS="${TAGS:-}" \
+      GITHUB_OUTPUT="$STATE_DIR/github-output" \
       bash "$scripts/central-preflight-step.sh" ) >"$out" 2>&1
   rc=$?
 
   [ "$rc" = "$erc" ] || { ok=false; echo "  rc=$rc expected=$erc"; }
   [ -n "$want" ] && ! grep -qE "$want" "$out" && { ok=false; echo "  missing: $want"; }
   [ -n "$nowant" ] && grep -qE "$nowant" "$out" && { ok=false; echo "  unexpected: $nowant"; }
+  local mode=""; [ -f "$STATE_DIR/github-output" ] && mode="$(cat "$STATE_DIR/github-output")"
+  [ "$mode" = "${WANT_MODE:-}" ] || { ok=false; echo "  GITHUB_OUTPUT='$mode' expected='${WANT_MODE:-}'"; }
   if $ok; then echo "PASS  $name"; pass=$((pass+1)); else
     echo "FAIL  $name"; fail=$((fail+1)); sed 's/^/    | /' "$out"
   fi
@@ -91,9 +95,10 @@ GRADLEW='[ "$OCTOPUS_RELEASE_VERSION" = "2.0.105" ] || { echo "wrong version: $O
 printf "org.octopusden.octopus:client\n" > "$OCTOPUS_COORDS_FILE"' \
   run "tells Gradle which version is being released" 0 "the version is free" "wrong version"
 GRADLEW='case "$*" in *"list-publications.init.gradle"*) : ;; *) echo "no init script: $*"; exit 3 ;; esac
+case "$1" in octopusListPublications) : ;; *) echo "not the listing task: $*"; exit 3 ;; esac
 case "$*" in *-Pnexus=true*) : ;; *) echo "publications not shaped like the real upload: $*"; exit 3 ;; esac
 printf "org.octopusden.octopus:client\n" > "$OCTOPUS_COORDS_FILE"' \
-  run "applies the init script and the real upload's properties" 0 "the version is free" "no init script|not shaped"
+  run "runs the listing task with the init script and the real upload's properties" 0 "the version is free" "no init script|not shaped|not the listing task"
 
 echo "-- the listing fails, stalls, or produces nothing -------------------------"
 GRADLEW='echo "BUILD FAILED: something in the consumer build"; exit 1' \
@@ -161,6 +166,81 @@ GRADLEW="$REJECTED" REPO1_CODES=404 \
   run "an unapplied routing list never stops the release by itself" 0 "the version is free" "::error"
 GRADLEW="$ROUTED" REPO1_CODES=404 \
   run "a routing list that applies raises no routing warning" 0 "" "Routing list not applied"
+
+echo "-- finish mode reaches the workflow ---------------------------------------"
+# The decision is central-preflight.sh's; what this step owes it is the plumbing — the flow
+# type in and the step's output file through.
+WANT_MODE=mode=finish REPO=octopusden/x FLOW=hybrid GRADLEW="$WRITES_ONE" REPO1_CODES=200 \
+  run "hands finish mode to the workflow" 0 "Finishing an earlier release" "::error"
+REPO=octopusden/x FLOW=public GRADLEW="$WRITES_ONE" REPO1_CODES=200 \
+  run "the flow type reaches the decision" 1 "not a hybrid-flow release"
+# A listing that wrote part of the set and then failed is enough to warn about what it found,
+# never enough to skip the upload on: a publication it never reached could be missing.
+REPO=octopusden/x FLOW=hybrid GRADLEW="$WRITES_ONE
+echo 'BUILD FAILED after the listing'; exit 1" REPO1_CODES=200 \
+  run "does not finish from a listing that failed after writing" 1 "cannot finish it, because the publication listing failed" "Finishing an earlier release"
+
+echo "-- finish mode skips every step that builds or uploads -------------------"
+# No canary reaches finish mode (a dry run never sets it), so the step conditions are pinned
+# against the workflow file: a step that forgets the guard uploads a version Central already
+# holds, or rebuilds and re-pushes an image, on exactly the run meant to avoid both.
+wf="$here/../../workflows/common-java-gradle-release.yml"
+step_if() { # <step name> -> its `if:` line
+  awk -v n="      - name: $1" '$0 == n { f = 1; next } f && /^      - name:/ { exit } f && /^        if:/ { print; exit }' "$wf"
+}
+check_if() { # <step name> <must-match ERE> <label>
+  local line; line="$(step_if "$1")"
+  if [ -n "$line" ] && grep -qE -- "$2" <<<"$line"; then echo "PASS  $3"; pass=$((pass+1)); else
+    echo "FAIL  $3"; fail=$((fail+1)); echo "    | ${line:-<no if: found for step '$1'>}"; fi
+}
+for st in "Gradle build" "Gradle build docker image" "Log in to Docker Registry" "Push to docker registry" \
+          "Guard against publishing fat jars to Maven Central" "Check Central checksum files" \
+          "Prepare staging-profile init script" "Publish to Sonatype Nexus" "Publish deployment via Central Portal"; do
+  check_if "$st" "steps\.preflight\.outputs\.mode != 'finish'" "finish mode skips: $st"
+done
+check_if "Check Central serves every file before finishing" "steps\.preflight\.outputs\.mode == 'finish'" "the Central file check runs in finish mode"
+check_if "Check GitHub Packages before finishing" "steps\.preflight\.outputs\.mode == 'finish'" "the presence check runs only in finish mode"
+check_if "Publish to GitHub Packages" "mode != 'finish' \|\| steps\.ghp-presence\.outputs\.missing == 'true'" "finish mode publishes to GitHub Packages only what is missing"
+# Order matters as much as the conditions: a presence check placed after the publish leaves its
+# output empty when the publish is evaluated, so the routed publications would be skipped in a
+# green run. The preflight has to come before both for the same reason.
+pos() { grep -nxF "      - name: $1" "$wf" | head -1 | cut -d: -f1; }
+p_pre="$(pos 'Preflight — is this version already on Maven Central?')"
+p_cen="$(pos 'Check Central serves every file before finishing')"
+p_chk="$(pos 'Check GitHub Packages before finishing')"; p_pub="$(pos 'Publish to GitHub Packages')"
+if [ -n "$p_pre" ] && [ -n "$p_cen" ] && [ -n "$p_chk" ] && [ -n "$p_pub" ] &&
+   [ "$p_pre" -lt "$p_cen" ] && [ "$p_cen" -lt "$p_chk" ] && [ "$p_chk" -lt "$p_pub" ]; then
+  echo "PASS  preflight, the Central file check, the presence check, then the GitHub Packages publish"; pass=$((pass+1)); else
+  echo "FAIL  preflight, the Central file check, the presence check, then the GitHub Packages publish (lines: ${p_pre:-?} ${p_cen:-?} ${p_chk:-?} ${p_pub:-?})"; fail=$((fail+1)); fi
+# The Central file check has to come before anything a finishing run writes: the GitHub Packages
+# publish is the first such step, and the tag job runs after this whole job.
+p_rt="$(pos 'Validate publication routing')"
+if [ -n "$p_cen" ] && [ -n "$p_rt" ] && [ "$p_cen" -lt "$p_rt" ]; then
+  echo "PASS  the Central file check runs before the routing is even validated"; pass=$((pass+1)); else
+  echo "FAIL  the Central file check runs before the routing is even validated (lines: ${p_cen:-?} ${p_rt:-?})"; fail=$((fail+1)); fi
+
+# The routed list must be taken with the publish step's environment: a build may shape its routed
+# publication on OCTOPUS_GITHUB_PACKAGES_URL, and signing adds the .asc files. So every variable
+# the publish step sets must reach the listing with the same value.
+step_body() { awk -v n="      - name: $1" '$0 == n { f = 1; print; next } f && /^      - name:/ { exit } f { print }' "$wf"; }
+step_body 'Check GitHub Packages before finishing' > "${TMPDIR:-/tmp}/ghp-check.$$"
+step_body 'Publish to GitHub Packages' > "${TMPDIR:-/tmp}/ghp-pub.$$"
+for var in OCTOPUS_GITHUB_PACKAGES_PUBLICATIONS OCTOPUS_GITHUB_PACKAGES_URL GITHUB_PACKAGES_USERNAME \
+           GITHUB_PACKAGES_TOKEN SIGNING_KEY SIGNING_PASSPHRASE; do
+  want_line="$(grep -E "^          $var:" "${TMPDIR:-/tmp}/ghp-pub.$$")"
+  if [ -n "$want_line" ] && grep -qxF -- "$want_line" "${TMPDIR:-/tmp}/ghp-check.$$"; then
+    echo "PASS  the routed listing gets the publish step's $var"; pass=$((pass+1)); else
+    echo "FAIL  the routed listing gets the publish step's $var"; fail=$((fail+1)); fi
+done
+for want in 'export-signing-env.sh' 'publication-routing.init.gradle' 'list-routed-files.init.gradle' 'gradlew octopusListRoutedFiles'; do
+  if grep -qF -- "$want" "${TMPDIR:-/tmp}/ghp-check.$$"; then echo "PASS  the routed listing uses $want"; pass=$((pass+1)); else
+    echo "FAIL  the routed listing uses $want"; fail=$((fail+1)); fi
+done
+if ! grep -q 'Pnexus' "${TMPDIR:-/tmp}/ghp-check.$$"; then echo "PASS  the routed listing runs without -Pnexus, as the publish does"; pass=$((pass+1)); else
+  echo "FAIL  the routed listing runs without -Pnexus, as the publish does"; fail=$((fail+1)); fi
+rm -f "${TMPDIR:-/tmp}/ghp-check.$$" "${TMPDIR:-/tmp}/ghp-pub.$$"
+if grep -qE '^        id: preflight$' "$wf"; then echo "PASS  the preflight step has the id the conditions read"; pass=$((pass+1)); else
+  echo "FAIL  the preflight step has the id the conditions read"; fail=$((fail+1)); fi
 
 echo
 echo "passed=$pass failed=$fail"

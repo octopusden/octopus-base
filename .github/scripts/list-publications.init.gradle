@@ -5,10 +5,13 @@
 // OCTOPUS_COORDS_FILE (where to write) and OCTOPUS_RELEASE_VERSION (which version counts),
 // and writes one `group:artifact` per line.
 //
-// projectsEvaluated fires after every project's `afterEvaluate` has run, which is where the
-// convention plugin and java-gradle-plugin create their publications — including the plugin
-// marker publications. Written to a file rather than stdout so Gradle's own chatter cannot be
-// mistaken for a coordinate.
+// Run as `gradlew octopusListPublications`, a task this script registers: a task runs after the
+// whole configuration, so after every `afterEvaluate` (where the convention plugin and
+// java-gradle-plugin create their publications, the plugin markers included) and after the
+// build's own projectsEvaluated and taskGraph.whenReady callbacks. A projectsEvaluated callback
+// here would run BEFORE the build's, and miss a publication the build adds there — which finish
+// mode would then never check on Central. Written to a file rather than stdout so Gradle's own
+// chatter cannot be mistaken for a coordinate.
 //
 // Gradle does the filtering because it already knows which version it would publish: only
 // publications at the release version reach the file, and the set collapses duplicates. A
@@ -43,52 +46,57 @@ def out = new File(System.getenv('OCTOPUS_COORDS_FILE'))
 def want = System.getenv('OCTOPUS_RELEASE_VERSION')
 def selectors = (System.getenv('OCTOPUS_GITHUB_PACKAGES_PUBLICATIONS') ?: '').split(',')
         .collect { it.trim() }.findAll { it }
-gradle.projectsEvaluated { g ->
-    // buildSrc and included builds run this too; they publish nothing the release uploads, and
-    // the routing step skips them the same way. Without this they would write the file first.
-    if (gradle.parent != null) { return }
-    def byPath = g.rootProject.allprojects.collectEntries { [(it.path): it] }
-    // The routing step's checks, in its order (common-java-gradle-release.yml, "Prepare
-    // publication routing init script"): `:`-qualified, a name after the last colon, a project of
-    // that path, a publication of that name, a Maven repository called GitHubPackages.
-    def rejected = []
-    def routed = selectors.collect { sel ->
-        def cut = sel.lastIndexOf(':')
-        def path = cut == 0 ? ':' : (cut > 0 ? sel.substring(0, cut) : null)
-        def publishing = sel.startsWith(':') && cut < sel.length() - 1 ?
-                byPath[path]?.extensions?.findByName('publishing') : null
-        def ok = publishing != null &&
-                publishing.publications.findByName(sel.substring(cut + 1)) instanceof
-                        org.gradle.api.publish.maven.MavenPublication &&
-                publishing.repositories.findByName('GitHubPackages') instanceof
-                        org.gradle.api.artifacts.repositories.MavenArtifactRepository
-        if (!ok) { rejected << sel }
-        // Matched on the parsed project path and name, as the routing step matches: `::name`
-        // also names the root project there.
-        "${path}|${sel.substring(cut + 1)}".toString()
-    } as Set
-    if (rejected) {
-        println "listing every publication: github-packages-publications has ${rejected.join(', ')}, " +
-                "which the routing step rejects - Validate publication routing fails on it after this check"
-        routed = [] as Set
-    }
-    def seen = new LinkedHashSet<String>()
-    g.rootProject.allprojects.each { proj ->
-        def publishing = proj.extensions.findByName('publishing')
-        if (publishing == null) return
-        publishing.publications.each { pub ->
-            if (!(pub instanceof org.gradle.api.publish.maven.MavenPublication)) return
-            if (routed.contains("${proj.path}|${pub.name}".toString())) {
-                def selector = (proj.path == ':' ? ':' : "${proj.path}:") + pub.name
-                println "skipping ${pub.groupId}:${pub.artifactId}:${pub.version} (${selector}) - routed to GitHub Packages, not Central"
-                return
-            }
-            if (pub.version == want) {
-                seen << "${pub.groupId}:${pub.artifactId}".toString()
-            } else {
-                println "skipping ${pub.groupId}:${pub.artifactId}:${pub.version} - not the version being released ($want)"
+// buildSrc and included builds run this too; they publish nothing the release uploads, and the
+// routing step skips them the same way.
+if (gradle.parent == null) {
+    rootProject {
+        tasks.register('octopusListPublications') {
+            doLast {
+                def byPath = project.allprojects.collectEntries { [(it.path): it] }
+                // The routing step's checks, in its order (common-java-gradle-release.yml, "Prepare
+                // publication routing init script"): `:`-qualified, a name after the last colon, a project of
+                // that path, a publication of that name, a Maven repository called GitHubPackages.
+                def rejected = []
+                def routed = selectors.collect { sel ->
+                    def cut = sel.lastIndexOf(':')
+                    def path = cut == 0 ? ':' : (cut > 0 ? sel.substring(0, cut) : null)
+                    def publishing = sel.startsWith(':') && cut < sel.length() - 1 ?
+                            byPath[path]?.extensions?.findByName('publishing') : null
+                    def ok = publishing != null &&
+                            publishing.publications.findByName(sel.substring(cut + 1)) instanceof
+                                    org.gradle.api.publish.maven.MavenPublication &&
+                            publishing.repositories.findByName('GitHubPackages') instanceof
+                                    org.gradle.api.artifacts.repositories.MavenArtifactRepository
+                    if (!ok) { rejected << sel }
+                    // Matched on the parsed project path and name, as the routing step matches: `::name`
+                    // also names the root project there.
+                    "${path}|${sel.substring(cut + 1)}".toString()
+                } as Set
+                if (rejected) {
+                    println "listing every publication: github-packages-publications has ${rejected.join(', ')}, " +
+                            "which the routing step rejects - Validate publication routing fails on it after this check"
+                    routed = [] as Set
+                }
+                def seen = new LinkedHashSet<String>()
+                project.allprojects.each { proj ->
+                    def publishing = proj.extensions.findByName('publishing')
+                    if (publishing == null) return
+                    publishing.publications.each { pub ->
+                        if (!(pub instanceof org.gradle.api.publish.maven.MavenPublication)) return
+                        if (routed.contains("${proj.path}|${pub.name}".toString())) {
+                            def selector = (proj.path == ':' ? ':' : "${proj.path}:") + pub.name
+                            println "skipping ${pub.groupId}:${pub.artifactId}:${pub.version} (${selector}) - routed to GitHub Packages, not Central"
+                            return
+                        }
+                        if (pub.version == want) {
+                            seen << "${pub.groupId}:${pub.artifactId}".toString()
+                        } else {
+                            println "skipping ${pub.groupId}:${pub.artifactId}:${pub.version} - not the version being released ($want)"
+                        }
+                    }
+                }
+                out.withWriter('UTF-8') { w -> seen.each { w.writeLine(it) } }
             }
         }
     }
-    out.withWriter('UTF-8') { w -> seen.each { w.writeLine(it) } }
 }

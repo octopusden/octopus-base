@@ -438,7 +438,7 @@ jobs:
             fi
           done <<<"$branch_heads"
 
-          echo "::error title=Built commit cannot be tagged::This release builds ${built_sha}, which carries workflow files (${blocking}) that exist on no branch head. GitHub refuses to point a tag at such a commit with the Actions GITHUB_TOKEN, so the release would publish and then fail untagged. Release a commit whose .github/workflows match a branch head, or give the release a token authorized to modify workflows." >&2
+          echo "::error title=Built commit cannot be tagged::This release builds ${built_sha}, which carries workflow files (${blocking}) that exist on no branch head. GitHub refuses to point a tag at such a commit with the Actions GITHUB_TOKEN, so the release would publish and then fail untagged. Release a commit whose .github/workflows match a branch head, or give the release a token authorized to modify workflows. If ${BUILD_VERSION:-the version} is already on Maven Central — a re-dispatch meant to finish an earlier run — neither applies: that version cannot be rebuilt from another commit, so finish it with .github/scripts/recover-release.sh from an octopus-base checkout, run with a token that may modify workflows." >&2
           exit 1
 
       # determine release version (for public flow)
@@ -576,10 +576,17 @@ jobs:
       # or an unreachable repo1 warns and continues rather than blocking a release that
       # would have succeeded. Skipped when resuming a deployment: there the version is
       # already staged on purpose.
+      #
+      # Its one output, `mode`, is `finish` when an earlier run of this version published to
+      # Central and died before tagging (central-preflight.sh says when exactly). Every step
+      # that uploads, builds or pushes again is then skipped, and the run only completes what
+      # that run left out: the routed GitHub Packages publications, the tag and the release.
       - name: Preflight — is this version already on Maven Central?
+        id: preflight
         if: ${{ inputs.publish-to-nexus && inputs.resume-deployment-id == '' }}
         env:
           DRY_RUN: ${{ inputs.dry-run }}
+          FLOW_TYPE: ${{ inputs.flow-type }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # So the listing leaves out what goes to GitHub Packages: it never reaches Central.
           OCTOPUS_GITHUB_PACKAGES_PUBLICATIONS: ${{ inputs.github-packages-publications }}
@@ -599,6 +606,15 @@ jobs:
           fi
 
           HELPER_DIR="$helper" bash "$helper/central-preflight-step.sh"
+
+      # Finish mode only, and before anything is written: the preflight saw each coordinate's pom
+      # on repo1, but Central copies a version file by file, and the Portal step that would wait
+      # for the rest is skipped. Covered by .github/scripts/test/central-files-served-scenarios.sh.
+      - name: Check Central serves every file before finishing
+        if: ${{ steps.preflight.outputs.mode == 'finish' }}
+        env:
+          COORDS_FILE: ${{ runner.temp }}/publication-coords.txt
+        run: bash .octopus-base-helper/.github/scripts/central-files-served.sh
 
       # Derives the routing from the input, so no build script names publish tasks — a misspelled
       # name there disabled nothing silently. Written unconditionally; a blank input is a no-op.
@@ -767,12 +783,12 @@ jobs:
 
       # gradle build
       - name: Gradle build
-        if: inputs.docker-image == ''
+        if: inputs.docker-image == '' && steps.preflight.outputs.mode != 'finish'
         # shellcheck disable=SC2086 # SKIP_TESTS intentionally word-splits into `-x <task>` pairs
         run: ./gradlew build $SKIP_TESTS -PbuildVersion="$BUILD_VERSION" -Pversion="$BUILD_VERSION" --info -s
 
       - name: Gradle build docker image
-        if: inputs.docker-image
+        if: inputs.docker-image && steps.preflight.outputs.mode != 'finish'
         env:
           DOCKER_IMAGE: ${{ inputs.docker-image }}
         # shellcheck disable=SC2086 # SKIP_TESTS intentionally word-splits into `-x <task>` pairs
@@ -780,7 +796,7 @@ jobs:
 
       # push to docker
       - name: Log in to Docker Registry
-        if: inputs.docker-image && !inputs.dry-run
+        if: inputs.docker-image && !inputs.dry-run && steps.preflight.outputs.mode != 'finish'
         uses: docker/login-action@v2
         with:
           registry: ghcr.io
@@ -788,7 +804,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Push to docker registry
-        if: inputs.docker-image && !inputs.dry-run
+        if: inputs.docker-image && !inputs.dry-run && steps.preflight.outputs.mode != 'finish'
         env:
           DOCKER_IMAGE: ${{ inputs.docker-image }}
         run: docker push "ghcr.io/octopusden/$DOCKER_IMAGE:$BUILD_VERSION"
@@ -807,7 +823,7 @@ jobs:
       # entry, which cannot be precise because it is keyed by artifactId and the thin and fat
       # publications of one module share it.
       - name: Guard against publishing fat jars to Maven Central
-        if: ${{ inputs.publish-to-nexus && inputs.resume-deployment-id == '' }}
+        if: ${{ inputs.publish-to-nexus && inputs.resume-deployment-id == '' && steps.preflight.outputs.mode != 'finish' }}
         env:
           FAT_JAR_ALLOWLIST: ${{ inputs.fat-jar-publication-allowlist }}
           MAX_ARTIFACT_MB: ${{ inputs.max-central-artifact-mb }}
@@ -858,7 +874,7 @@ jobs:
       # Skipped on a resume, like the upload. See "Checksum files" in docs/Octopus Release Pipeline.md.
       # Covered by .github/scripts/test/central-checksum-fixture.sh and central-checksum-scenarios.sh.
       - name: Check Central checksum files
-        if: ${{ inputs.publish-to-nexus && inputs.resume-deployment-id == '' }}
+        if: ${{ inputs.publish-to-nexus && inputs.resume-deployment-id == '' && steps.preflight.outputs.mode != 'finish' }}
         env:
           DRY_RUN: ${{ inputs.dry-run }}
           OCTOPUS_GITHUB_PACKAGES_PUBLICATIONS: ${{ inputs.github-packages-publications }}
@@ -890,7 +906,7 @@ jobs:
       # change. Bypasses the flaky OSSRH-compat staging-profile auto-lookup. No-op
       # when staging-profile-id is blank (falls back to auto-lookup).
       - name: Prepare staging-profile init script
-        if: ${{ !inputs.dry-run && inputs.publish-to-nexus && inputs.resume-deployment-id == '' }}
+        if: ${{ !inputs.dry-run && inputs.publish-to-nexus && inputs.resume-deployment-id == '' && steps.preflight.outputs.mode != 'finish' }}
         run: |
           cat > "$RUNNER_TEMP/staging-profile.init.gradle" <<'GRADLE'
           allprojects { proj ->
@@ -914,7 +930,7 @@ jobs:
       # deployment (the artifacts are already uploaded).
       - name: Publish to Sonatype Nexus
         id: publish-sonatype
-        if: ${{ !inputs.dry-run && inputs.publish-to-nexus && inputs.resume-deployment-id == '' }}
+        if: ${{ !inputs.dry-run && inputs.publish-to-nexus && inputs.resume-deployment-id == '' && steps.preflight.outputs.mode != 'finish' }}
         run: |
           set -o pipefail
           . .octopus-base-helper/.github/scripts/export-signing-env.sh
@@ -933,7 +949,7 @@ jobs:
       # resolvable on Maven Central. Only then may the release/tag be created.
       - name: Publish deployment via Central Portal
         id: portal-publish
-        if: ${{ !inputs.dry-run && inputs.publish-to-nexus }}
+        if: ${{ !inputs.dry-run && inputs.publish-to-nexus && steps.preflight.outputs.mode != 'finish' }}
         run: bash .octopus-base-helper/.github/scripts/portal-publish.sh
         env:
           MAVEN_USERNAME: ${{ secrets.OSSRH_USERNAME }}
@@ -944,6 +960,38 @@ jobs:
           RESUME_DEPLOYMENT_ID: ${{ inputs.resume-deployment-id }}
           RELEASE_FLOW: gradle
 
+      # Finish mode only. The earlier run may or may not have reached the publish below, and a
+      # GitHub Packages version cannot be published twice, so ask first — about every file, since a
+      # publish that died part-way leaves the first ones. The list comes from Gradle with exactly
+      # the publish step's environment (every env line below but ROUTED_FILE is that step's, which
+      # preflight-step-scenarios.sh pins): a build may shape its routed publication on
+      # OCTOPUS_GITHUB_PACKAGES_URL, signing adds the .asc files, and the routing script has already
+      # pointed the repository at a shared registry. Fails closed (see the script).
+      # Covered by github-packages-presence-scenarios.sh and publication-routing-fixture.sh.
+      - name: Check GitHub Packages before finishing
+        id: ghp-presence
+        if: ${{ inputs.github-packages-publications != '' && steps.preflight.outputs.mode == 'finish' }}
+        env:
+          ROUTED_FILE: ${{ runner.temp }}/routed-publications.txt
+          OCTOPUS_GITHUB_PACKAGES_PUBLICATIONS: ${{ inputs.github-packages-publications }}
+          OCTOPUS_GITHUB_PACKAGES_URL: ${{ inputs.github-packages-repository != '' && format('https://maven.pkg.github.com/{0}', inputs.github-packages-repository) || '' }}
+          GITHUB_PACKAGES_USERNAME: ${{ github.repository_owner }}
+          GITHUB_PACKAGES_TOKEN: ${{ inputs.github-packages-repository != '' && secrets.OCTOPUS_SHARED_PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
+          SIGNING_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          SIGNING_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: |
+          set -uo pipefail
+          . .octopus-base-helper/.github/scripts/export-signing-env.sh
+          rm -f "$ROUTED_FILE"
+          # A listing that fails leaves no file, and the check below refuses to guess.
+          OCTOPUS_ROUTED_FILE="$ROUTED_FILE" ./gradlew octopusListRoutedFiles -q \
+            --init-script "$RUNNER_TEMP/publication-routing.init.gradle" \
+            --init-script .octopus-base-helper/.github/scripts/list-routed-files.init.gradle \
+            -Dorg.gradle.configureondemand=false -Dorg.gradle.configuration-cache=false \
+            -PbuildVersion="$BUILD_VERSION" -Pversion="$BUILD_VERSION" ||
+            echo "::warning title=Routed publications not listed::Gradle could not list the routed publications' files."
+          bash .octopus-base-helper/.github/scripts/github-packages-presence.sh
+
       # After Central, which fails in far more ways: most failures then happen before anything is
       # written here, leaving nothing to clean up. A package version can be deleted; a Central one
       # cannot. Still runs when publish-to-nexus is false, so this can be the only Maven target.
@@ -953,7 +1001,7 @@ jobs:
       # release if a shared registry was named without its token, so the fallback below cannot
       # quietly send one that would be refused.
       - name: Publish to GitHub Packages
-        if: ${{ !inputs.dry-run && inputs.github-packages-publications != '' }}
+        if: ${{ !inputs.dry-run && inputs.github-packages-publications != '' && (steps.preflight.outputs.mode != 'finish' || steps.ghp-presence.outputs.missing == 'true') }}
         env:
           OCTOPUS_GITHUB_PACKAGES_PUBLICATIONS: ${{ inputs.github-packages-publications }}
           OCTOPUS_GITHUB_PACKAGES_URL: ${{ inputs.github-packages-repository != '' && format('https://maven.pkg.github.com/{0}', inputs.github-packages-repository) || '' }}
