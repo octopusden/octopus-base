@@ -53,7 +53,7 @@ on:
         type: string
         default: ''
       maven-version:
-        description: Maven version to build and analyse with, downloaded from Maven Central and checked against its sha512. The runner image's own Maven is not used.
+        description: Maven version to build and analyse with, downloaded from Maven Central (archive.apache.org when that download fails) and checked against the published sha512. The runner image's own Maven is not used.
         required: false
         type: string
         default: 3.10.0
@@ -122,6 +122,9 @@ jobs:
       # Every copy of this step is identical; see .github/scripts/test/maven-install-scenarios.sh.
       - name: Install Maven
         shell: bash
+        # The hard bound on the downloads below, which a slow transfer can otherwise stretch; it
+        # leaves half of Sonar's default 20-minute job timeout to the build.
+        timeout-minutes: 10
         env:
           MAVEN_VERSION: ${{ inputs.maven-version }}
         run: |
@@ -129,21 +132,63 @@ jobs:
             echo "::error title=Invalid maven-version::'${MAVEN_VERSION}' is not a Maven version." >&2
             exit 1
           fi
-          url="https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/${MAVEN_VERSION}/apache-maven-${MAVEN_VERSION}-bin.tar.gz"
+          name="apache-maven-${MAVEN_VERSION}-bin.tar.gz"
+          central="https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/${MAVEN_VERSION}/${name}"
+          archive="https://archive.apache.org/dist/maven/maven-${MAVEN_VERSION%%.*}/${MAVEN_VERSION}/binaries/${name}"
           dir="${RUNNER_TEMP}/maven-${MAVEN_VERSION}"
           mkdir -p "${dir}"
-          curl -fsSL --retry 3 --retry-delay 5 --retry-all-errors -o "${dir}/maven.tar.gz" "${url}"
-          curl -fsSL --retry 3 --retry-delay 5 --retry-all-errors -o "${dir}/maven.tar.gz.sha512" "${url}.sha512"
-          # Central's .sha512 holds the bare hash; the first field also covers a "<hash>  <file>" line.
-          # Compared as strings, so an empty or malformed file is a mismatch on every sha512sum.
+          # get <file> <url> <retries> <retry delay s> <retry window s> <curl limit options...>
+          # --retry-all-errors also retries the TLS and connection-reset failures Central has
+          # produced (TD-002). curl starts another attempt while the window has not run out, after
+          # --retry-delay or, when the server sends one, after its Retry-After instead; a Retry-After
+          # that ends past the window stops the retries at once. So the last attempt starts at most
+          # window + delay after the first.
+          get() {
+            curl -fsSL --retry-all-errors --connect-timeout 10 --retry "$1" --retry-delay "$2" \
+              --retry-max-time "$3" "${@:4}"
+          }
+          # The ~10 MB archive gets no fixed time limit, which would kill a slow transfer that is
+          # still working (archive.apache.org throttles downloads): an attempt is abandoned only when
+          # it moves under 100 KB/s for 30 s, far below that throttle, so a hung attempt ends in
+          # about 40 s. When every request hangs: Central 120 + 30 + 40 s, archive.apache.org
+          # 30 + 10 + 40 s, each .sha512 15 + 5 + 10 s, about 5.5 minutes in all. A transfer that
+          # crawls just above the floor has no bound of its own short of timeout-minutes.
+          stall=(--speed-limit 102400 --speed-time 30)
+          # Central answers GitHub runners' bursts with 429 for minutes at a time. With no
+          # Retry-After, five attempts 30 s apart over two minutes outlast a short burst; a longer
+          # one, or a Retry-After past the window, goes to archive.apache.org.
+          if get 4 30 120 "${stall[@]}" -o "${dir}/maven.tar.gz" "${central}"; then
+            from="Maven Central"
+          else
+            echo "::warning title=Maven download from Central failed::${name} could not be downloaded from Maven Central (see the curl errors above); trying archive.apache.org." >&2
+            if ! get 2 10 30 "${stall[@]}" -o "${dir}/maven.tar.gz" "${archive}"; then
+              echo "::error title=Maven download failed::${name} could not be downloaded from Maven Central or archive.apache.org." >&2
+              exit 1
+            fi
+            from="archive.apache.org"
+          fi
+          # The ~128-byte .sha512 comes from Central first even for an archive.apache.org archive:
+          # when Central answers, two hosts would have to serve the same wrong file. Its short
+          # window costs little when Central is still refusing.
+          if get 2 5 15 --max-time 10 -o "${dir}/maven.tar.gz.sha512" "${central}.sha512"; then
+            sum_from="Maven Central"
+          elif get 2 5 15 --max-time 10 -o "${dir}/maven.tar.gz.sha512" "${archive}.sha512"; then
+            sum_from="archive.apache.org"
+          else
+            echo "::error title=Maven checksum unavailable::${name}.sha512 could not be downloaded from Maven Central or archive.apache.org." >&2
+            exit 1
+          fi
+          # The published .sha512 holds the bare hash; the first field also covers a "<hash>  <file>"
+          # line. Compared as strings, so an empty or malformed file is a mismatch on every sha512sum.
           expected="$(awk 'NR == 1 { print $1 }' "${dir}/maven.tar.gz.sha512")"
           actual="$(sha512sum "${dir}/maven.tar.gz" | awk '{ print $1 }')"
           if [[ "${actual}" != "${expected}" ]]; then
-            echo "::error title=Maven checksum mismatch::apache-maven-${MAVEN_VERSION}-bin.tar.gz has sha512 ${actual}, Maven Central publishes '${expected}'." >&2
+            echo "::error title=Maven checksum mismatch::${name} from ${from} has sha512 ${actual}, ${sum_from} publishes '${expected}'." >&2
             exit 1
           fi
           tar -xzf "${dir}/maven.tar.gz" -C "${dir}"
           echo "${dir}/apache-maven-${MAVEN_VERSION}/bin" >> "${GITHUB_PATH}"
+          echo "Maven ${MAVEN_VERSION}: archive from ${from}, sha512 from ${sum_from}."
           "${dir}/apache-maven-${MAVEN_VERSION}/bin/mvn" -v
 
       - name: Cache Sonar analyzers and provisioned JRE

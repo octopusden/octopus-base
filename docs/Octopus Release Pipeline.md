@@ -672,9 +672,14 @@ the caller adds a second approval gate.
 
 **Pass `secrets: inherit`**, or registration cannot authenticate.
 
-**Maven:** `maven-version` (default `3.10.0`) is the Maven the release runs, downloaded from Maven
-Central and checked against its sha512 — the runner image's own Maven is not used, because the
-image changes it under the same label. `common-java-maven-build.yml` and
+**Maven:** `maven-version` (default `3.10.0`) is the Maven the release runs, downloaded and
+checked against its published sha512 — the runner image's own Maven is not used, because the
+image changes it under the same label. The archive comes from Maven Central, retried for about two
+minutes through the 429s Central answers GitHub runners with (a `Retry-After` reaching past that
+goes straight on), then from archive.apache.org; the sha512 from Central, else from
+archive.apache.org. The log names both sources. An archive download is abandoned when it moves
+under 100 KB/s for 30 s, not after a fixed time, so a throttled transfer can finish; when every request hangs the step gives up after about 5.5 minutes,
+and `timeout-minutes: 10` bounds it in any case. `common-java-maven-build.yml` and
 `common-java-maven-sonar.yml` take the same input. Raise it in the caller to move one repository
 to a newer Maven. Every job in these workflows runs on `ubuntu-24.04`; `common-java-maven-sonar.yml`
 takes a `runs-on` input to override it, the other two have none.

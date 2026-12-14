@@ -11,7 +11,9 @@
 #   - every job in it that runs mvn carries exactly one copy, after its JDK and before its first mvn,
 #     and runs on a pinned runner label rather than ubuntu-latest
 #   - every copy is identical
-#   - the archive comes from Maven Central and is put on PATH only when its sha512 matches
+#   - the archive comes from Maven Central, retried through its 429s, else from archive.apache.org,
+#     and is put on PATH only when it matches the sha512 from Central, else from archive.apache.org
+#   - every download keeps the retry, stall and time limits that bound it (asserted on curl's argv)
 #   - a maven-version that is not a version is refused before anything is downloaded
 #
 # Usage: bash .github/scripts/test/maven-install-scenarios.sh   (from the repo root)
@@ -125,6 +127,8 @@ else:
         problems.append("the step does not take MAVEN_VERSION from the maven-version input")
     if "shell: bash" not in stripped:
         problems.append("the scenarios model 'shell: bash'; the step declares something else")
+    if "timeout-minutes: 10" not in stripped:
+        problems.append("the step no longer has timeout-minutes: 10, its hard bound inside Sonar's default 20-minute job")
 
 for p in problems:
     print("FAIL  " + p)
@@ -144,7 +148,9 @@ PY
 # What a GitHub runner execs for `shell: bash`.
 RUNNER_SHELL=(bash --noprofile --norc -eo pipefail)
 VERSION=9.9.9
-URL="https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/$VERSION/apache-maven-$VERSION-bin.tar.gz"
+NAME="apache-maven-$VERSION-bin.tar.gz"
+CENTRAL="https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/$VERSION/$NAME"
+ARCHIVE="https://archive.apache.org/dist/maven/maven-9/$VERSION/binaries/$NAME"
 
 # The archive the stub curl serves: a Maven whose `mvn -v` says it is the stub.
 fixtures="$tmp/fixtures"
@@ -153,42 +159,78 @@ printf '#!/usr/bin/env bash\necho "Apache Maven %s (stub) $*"\n' "$VERSION" > "$
 chmod +x "$fixtures/src/apache-maven-$VERSION/bin/mvn"
 tar -czf "$fixtures/archive.tar.gz" -C "$fixtures/src" "apache-maven-$VERSION"
 good_sum="$(python3 -c 'import hashlib,sys; print(hashlib.sha512(open(sys.argv[1],"rb").read()).hexdigest())' "$fixtures/archive.tar.gz")"
+bad_sum="$(printf '0%.0s' $(seq 128))"
 
-# Stub curl: records its argv, then serves $SERVE_<kind> for the archive and its .sha512, or
-# fails as curl -f does on a 404 when that variable is empty.
+# Stub curl. Each curl process is one call here, so it models `--retry N` itself: up to N+1
+# attempts at the URL, the first FAIL_<host>_<kind> of them (counted across calls) answered with
+# 429, then $SERVE_ARCHIVE or $SERVE_SUM is served, or 404 when that is empty (host: central or
+# archive, kind: tgz or sum). It logs to $CURL_LOG one "call" line per invocation with the limits
+# it was given, then one line per attempt:
+#   call <url> fail=<-f> all-errors=<--retry-all-errors> retry=<N> delay=<s> window=<s> limit=<s>
+#        stall=<--speed-limit B/s>/<--speed-time s> connect=<s>
+#   <url> <status>
 cat > "$tmp/bin/curl" <<'STUB'
 #!/usr/bin/env bash
-printf '%s\n' "$*" >> "$CURL_LOG"
-out=""; url=""
+out=""; url=""; retry=-; delay=-; window=-; limit=-; speed=-; speed_time=-; connect=-; f=no; all=no
 while [ $# -gt 0 ]; do
   case "$1" in
     -o) out="$2"; shift 2 ;;
-    --retry|--retry-delay) shift 2 ;;
-    -*) shift ;;
+    --retry) retry="$2"; shift 2 ;;
+    --retry-delay) delay="$2"; shift 2 ;;
+    --retry-max-time) window="$2"; shift 2 ;;
+    --max-time) limit="$2"; shift 2 ;;
+    --speed-limit) speed="$2"; shift 2 ;;
+    --speed-time) speed_time="$2"; shift 2 ;;
+    --connect-timeout) connect="$2"; shift 2 ;;
+    --retry-all-errors) all=yes; shift ;;
+    -*) case "$1" in -f*) f=yes ;; esac; shift ;;
     *) url="$1"; shift ;;
   esac
 done
+echo "call $url fail=$f all-errors=$all retry=$retry delay=$delay window=$window limit=$limit stall=$speed/$speed_time connect=$connect" >> "$CURL_LOG"
 case "$url" in
-  *.sha512) src="$SERVE_SUM" ;;
-  *) src="$SERVE_ARCHIVE" ;;
+  https://repo.maven.apache.org/*) host=central ;;
+  https://archive.apache.org/*) host=archive ;;
+  *) echo "curl: (6) unexpected host in $url" >&2; exit 6 ;;
 esac
-[ -n "$src" ] || { echo "curl: (22) The requested URL returned error: 404" >&2; exit 22; }
-cp "$src" "$out"
+case "$url" in *.sha512) kind=sum; src="$SERVE_SUM" ;; *) kind=tgz; src="$SERVE_ARCHIVE" ;; esac
+fails_var="FAIL_${host}_${kind}"; fails="${!fails_var:-0}"
+count="$STATE/$host-$kind"
+[ "$retry" = - ] && retry=0
+for ((attempt = 0; attempt <= retry; attempt++)); do
+  n="$(cat "$count" 2>/dev/null || echo 0)"
+  if [ "$n" -lt "$fails" ]; then
+    echo "$((n + 1))" > "$count"; echo "$url 429" >> "$CURL_LOG"
+    err="curl: (22) The requested URL returned error: 429"
+  elif [ -z "$src" ]; then
+    echo "$url 404" >> "$CURL_LOG"
+    err="curl: (22) The requested URL returned error: 404"
+  else
+    echo "$url 200" >> "$CURL_LOG"; cp "$src" "$out"; exit 0
+  fi
+done
+echo "$err" >&2
+exit 22
 STUB
 chmod +x "$tmp/bin/curl"
 
 # run <name> <expected-rc: 0 or nonzero> <check>
-#   MAVEN_VERSION, SUM (content of the .sha512; empty = 404), ARCHIVE (1 = served, empty = 404)
+#   MAVEN_VERSION, SUM (content of the .sha512 on both hosts; empty = 404, EMPTY = a 0-byte 200
+#   body), TGZ (1 = served on
+#   both hosts, empty = 404), FAIL_<host>_<kind> as for the stub curl.
 run() {
   local name="$1" erc="$2" check="$3"
   local dir="$tmp/case-$pass-$fail" rc ok=true
-  mkdir -p "$dir/rt" "$dir/ws"
+  mkdir -p "$dir/rt" "$dir/ws" "$dir/state"
   : > "$dir/github_path"; : > "$dir/curl.log"
   local sum_file=""
-  if [ -n "${SUM-}" ]; then printf '%s' "$SUM" > "$dir/sum"; sum_file="$dir/sum"; fi
+  if [ "${SUM-}" = EMPTY ]; then : > "$dir/sum"; sum_file="$dir/sum"
+  elif [ -n "${SUM-}" ]; then printf '%s' "$SUM" > "$dir/sum"; sum_file="$dir/sum"; fi
   ( cd "$dir/ws" && PATH="$tmp/bin:$PATH" MAVEN_VERSION="$MAVEN_VERSION" \
-      RUNNER_TEMP="$dir/rt" GITHUB_PATH="$dir/github_path" CURL_LOG="$dir/curl.log" \
-      SERVE_SUM="$sum_file" SERVE_ARCHIVE="${ARCHIVE:+$fixtures/archive.tar.gz}" \
+      RUNNER_TEMP="$dir/rt" GITHUB_PATH="$dir/github_path" CURL_LOG="$dir/curl.log" STATE="$dir/state" \
+      SERVE_SUM="$sum_file" SERVE_ARCHIVE="${TGZ:+$fixtures/archive.tar.gz}" \
+      FAIL_central_tgz="${FAIL_central_tgz:-0}" FAIL_central_sum="${FAIL_central_sum:-0}" \
+      FAIL_archive_tgz="${FAIL_archive_tgz:-0}" FAIL_archive_sum="${FAIL_archive_sum:-0}" \
       "${RUNNER_SHELL[@]}" "$body" ) >"$dir/out.txt" 2>&1
   rc=$?
   if [ "$erc" = 0 ]; then [ "$rc" = 0 ] || { ok=false; echo "  rc=$rc, expected 0"; }
@@ -202,37 +244,73 @@ run() {
 
 echo "-- the body, executed ------------------------------------------------------"
 bin_dir='rt/maven-'"$VERSION"'/apache-maven-'"$VERSION"'/bin'
+installed='[ "$(cat github_path)" = "$PWD/'"$bin_dir"'" ]'
+nothing='[ ! -s github_path ] && ! grep -q "(stub)" out.txt'
+tries() { echo '"$(grep -c "^'"$1"' [0-9]" curl.log)"'; }
+# The limits each fetch must be called with: they are what bounds the step (see its comment). The
+# archives are cut off by stall detection, not by a fixed time a throttled transfer could exceed.
+# Without --retry-all-errors curl retries only timeouts and HTTP 408/429/5xx, not the TLS and
+# connection-reset failures Central has actually produced (TD-002).
+limits() { echo "call $1 fail=yes all-errors=yes $2 connect=10"; }
+L_CENTRAL="$(limits "$CENTRAL" "retry=4 delay=30 window=120 limit=- stall=102400/30")"
+L_ARCHIVE="$(limits "$ARCHIVE" "retry=2 delay=10 window=30 limit=- stall=102400/30")"
+L_CENTRAL_SUM="$(limits "$CENTRAL.sha512" "retry=2 delay=5 window=15 limit=10 stall=-/-")"
+L_ARCHIVE_SUM="$(limits "$ARCHIVE.sha512" "retry=2 delay=5 window=15 limit=10 stall=-/-")"
+called() { echo 'grep -qxF -- "'"$1"'" curl.log'; }
 
-# One run, every property of the happy path; each failed assertion names itself. The retry flag
-# is here because without --retry-all-errors curl retries only timeouts and HTTP 408/429/5xx, not
-# the TLS and connection-reset failures Central has actually produced (TD-002).
-MAVEN_VERSION=$VERSION SUM="$good_sum" ARCHIVE=1 \
+# One run, every property of the happy path; each failed assertion names itself.
+MAVEN_VERSION=$VERSION SUM="$good_sum" TGZ=1 \
 run "a matching checksum installs that Maven from Central, first on PATH, and prints its version" 0 \
   'rc=0
-   [ "$(cat github_path)" = "$PWD/'"$bin_dir"'" ] || { echo "  not exactly that Maven on PATH"; rc=1; }
+   '"$installed"' || { echo "  not exactly that Maven on PATH"; rc=1; }
    grep -q "^Apache Maven '"$VERSION"' (stub) -v$" out.txt || { echo "  installed mvn -v not in the log"; rc=1; }
-   grep -qF -- "'"$URL"'" curl.log && grep -qF -- "'"$URL"'.sha512" curl.log || { echo "  not downloaded from Maven Central"; rc=1; }
-   [ "$(grep -c -- "--retry-all-errors" curl.log)" = 2 ] || { echo "  a download does not retry on connection errors"; rc=1; }
+   grep -q "^Maven '"$VERSION"': archive from Maven Central, sha512 from Maven Central.$" out.txt || { echo "  the sources are not logged"; rc=1; }
+   [ "$(grep -c "^call" curl.log)" = 2 ] || { echo "  not exactly two downloads"; rc=1; }
+   '"$(called "$L_CENTRAL")"' || { echo "  the Central archive fetch lost its limits"; rc=1; }
+   '"$(called "$L_CENTRAL_SUM")"' || { echo "  the Central .sha512 fetch lost its limits"; rc=1; }
    exit "$rc"'
-MAVEN_VERSION=$VERSION SUM="$good_sum  apache-maven-$VERSION-bin.tar.gz" ARCHIVE=1 \
+MAVEN_VERSION=$VERSION SUM="$good_sum  $NAME" TGZ=1 \
 run "a checksum file that also names the archive is accepted" 0 \
-  '[ -s github_path ]'
+  "$installed"
 
-MAVEN_VERSION=$VERSION SUM="$(printf '0%.0s' $(seq 128))" ARCHIVE=1 \
-run "a checksum mismatch fails and puts nothing on PATH" 1 \
-  '[ ! -s github_path ] && ! grep -q "(stub)" out.txt && grep -q "::error title=Maven checksum mismatch::" out.txt'
-MAVEN_VERSION=$VERSION SUM="" ARCHIVE=1 \
-run "a missing checksum file fails and puts nothing on PATH" 1 \
-  '[ ! -s github_path ]'
-MAVEN_VERSION=$VERSION SUM=" " ARCHIVE=1 \
-run "an empty checksum file fails and puts nothing on PATH" 1 \
-  '[ ! -s github_path ] && grep -q "::error title=Maven checksum mismatch::" out.txt'
-MAVEN_VERSION=$VERSION SUM="$good_sum" ARCHIVE='' \
+MAVEN_VERSION=$VERSION SUM="$good_sum" TGZ=1 FAIL_central_tgz=3 \
+run "Central answering 429 three times, then serving: installed from Central" 0 \
+  "$installed"' && [ '"$(tries "$CENTRAL")"' = 4 ] && ! grep -q archive.apache.org curl.log && grep -q "archive from Maven Central" out.txt'
+MAVEN_VERSION=$VERSION SUM="$good_sum" TGZ=1 FAIL_central_tgz=99 \
+run "Central refusing the archive past its retries: archive.apache.org's, checked against Central's sha512" 0 \
+  'rc=0
+   '"$installed"' || { echo "  not installed"; rc=1; }
+   [ '"$(tries "$CENTRAL")"' = 5 ] || { echo "  Central not tried 5 times"; rc=1; }
+   '"$(called "$L_ARCHIVE")"' || { echo "  the archive.apache.org fetch lost its limits"; rc=1; }
+   grep -q "::warning title=Maven download from Central failed::.*see the curl errors above" out.txt || { echo "  no warning"; rc=1; }
+   grep -q "archive from archive.apache.org, sha512 from Maven Central" out.txt || { echo "  the sources are not logged"; rc=1; }
+   exit "$rc"'
+MAVEN_VERSION=$VERSION SUM="$good_sum" TGZ=1 FAIL_central_tgz=99 FAIL_central_sum=99 \
+run "Central refusing everything: archive and sha512 both from archive.apache.org" 0 \
+  "$installed"' && '"$(called "$L_ARCHIVE_SUM")"' && [ '"$(tries "$CENTRAL.sha512")"' = 3 ] \
+   && grep -q "archive from archive.apache.org, sha512 from archive.apache.org" out.txt'
+MAVEN_VERSION=$VERSION SUM="$good_sum" TGZ=1 FAIL_central_tgz=99 FAIL_archive_tgz=99 \
+run "neither host serving the archive fails and puts nothing on PATH" 1 \
+  "$nothing"' && grep -q "::error title=Maven download failed::" out.txt && ! grep -q "sha512 " curl.log'
+MAVEN_VERSION=$VERSION SUM="$good_sum" TGZ='' \
 run "a missing archive fails and puts nothing on PATH" 1 \
-  '[ ! -s github_path ]'
+  "$nothing"
+
+MAVEN_VERSION=$VERSION SUM="$bad_sum" TGZ=1 \
+run "a checksum mismatch fails and puts nothing on PATH" 1 \
+  "$nothing"' && grep -q "::error title=Maven checksum mismatch::" out.txt'
+MAVEN_VERSION=$VERSION SUM="$bad_sum" TGZ=1 FAIL_central_tgz=99 \
+run "an archive.apache.org archive that does not match Central's sha512 fails" 1 \
+  "$nothing"' && grep -q "::error title=Maven checksum mismatch::.* from archive.apache.org .* Maven Central publishes" out.txt'
+MAVEN_VERSION=$VERSION SUM="" TGZ=1 \
+run "a missing checksum file fails and puts nothing on PATH" 1 \
+  "$nothing"' && grep -q "::error title=Maven checksum unavailable::" out.txt'
+MAVEN_VERSION=$VERSION SUM=EMPTY TGZ=1 \
+run "an empty (0-byte) checksum file fails and puts nothing on PATH" 1 \
+  "$nothing"' && grep -q "::error title=Maven checksum mismatch::" out.txt'
 
 for bad in '' 'latest' '3.9' '4.0.0-rc-7' '../../x' '3.9.16/../../evil' '3.9.16 -o /tmp/x'; do
-  MAVEN_VERSION="$bad" SUM="$good_sum" ARCHIVE=1 \
+  MAVEN_VERSION="$bad" SUM="$good_sum" TGZ=1 \
   run "maven-version '$bad' is refused before any download" 1 \
     '[ ! -s curl.log ] && [ ! -s github_path ] && grep -q "::error title=Invalid maven-version::" out.txt'
 done
