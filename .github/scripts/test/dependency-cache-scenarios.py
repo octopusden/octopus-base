@@ -25,7 +25,9 @@ for kind in ("gradle-build", "gradle-quality-gates", "gradle-security-reports",
         codeql = text.split("  codeql:", 1)[1].split("  trivy:", 1)[0]
         assert "gradle/actions/setup-gradle@" in codeql
         assert "gradle-home-cache-includes:" not in codeql
-        assert codeql.index("org.gradle.caching=false") < codeql.index("codeql-action/autobuild")
+        autobuild = codeql.split("uses: github/codeql-action/autobuild", 1)[1].split("\n      - ", 1)[0]
+        assert "GRADLE_OPTS: ${{ env.GRADLE_OPTS }} -Dorg.gradle.caching=false" in autobuild
+        assert codeql.count("org.gradle.caching=false") == 1 and "gradle.properties" not in codeql
         assert "check-codeql-sources.py" in codeql
     for step in text.split("\n      - ")[1:]:
         if "actions/cache/save@" in step or "gradle/actions/setup-gradle@" in step:
@@ -45,6 +47,29 @@ with TemporaryDirectory() as tmp:
     assert (folder / "app.jar").exists()
 
     sonar = (workflows / "common-java-maven-sonar.yml").read_text()
+    # A partial restore must never put a remote marker next to the runner's
+    # untracked local JAR. Both Maven processes and staging use the isolated tree.
+    assert sonar.count('mvn --batch-mode -Dmaven.repo.local="$RUNNER_TEMP/sonar-maven-repository"') == 2
+    assert 'filter-maven-cache.py "$RUNNER_TEMP/sonar-maven-repository" "$RUNNER_TEMP/maven-downloads"' in sonar
+    seed = sonar.split("      - name: Seed the Maven repository", 1)[1]
+    command = dedent(seed.split("run: |\n", 1)[1].split("\n\n", 1)[0])
+    home = Path(tmp) / "reused"
+    local = home / ".m2/repository/org/example/1"
+    local.mkdir(parents=True)
+    (local / "dep.jar").write_text("local")
+    cached = home / "maven-downloads/org/example/1"
+    cached.mkdir(parents=True)
+    (cached / "dep.jar").write_text("remote")
+    (cached / "_remote.repositories").write_text("dep.jar>central=\n")
+    subprocess.run(["bash", "-e", "-c", command], check=True,
+                   env={**os.environ, "HOME": str(home), "RUNNER_TEMP": str(home)})
+    assert (local / "dep.jar").read_text() == "local"
+    assert not (local / "_remote.repositories").exists()
+    subprocess.run([sys.executable, scripts / "filter-maven-cache.py",
+                    home / "sonar-maven-repository", home / "maven-downloads"], check=True)
+    assert (cached / "dep.jar").read_text() == "remote"
+    assert (cached / "_remote.repositories").read_text() == "dep.jar>central=\n"
+
     migration = sonar.split("      - name: Keep only remote downloads", 1)[1]
     command = dedent(migration.split("run: |\n", 1)[1].split("\n      - name:", 1)[0])
     (Path(tmp) / ".octopus-base-sonar").symlink_to(scripts.parents[1], target_is_directory=True)
@@ -57,6 +82,8 @@ with TemporaryDirectory() as tmp:
             (restored / name).touch()
         subprocess.run(["bash", "-e", "-c", command.replace("${{ steps.legacy-maven.outputs.cache-hit }}", hit)],
                        env={**os.environ, "HOME": str(home), "RUNNER_TEMP": str(home)}, cwd=tmp, check=True)
+        assert not restored.exists()
+        restored = home / "sonar-maven-repository"
         assert (restored / "dep.jar").exists() == (hit == "true")
         assert not (restored / "app.jar").exists() and not (restored / "app.pom").exists()
 

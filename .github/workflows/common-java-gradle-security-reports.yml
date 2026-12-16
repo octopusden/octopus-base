@@ -228,11 +228,6 @@ jobs:
       - name: Raise Gradle download retries
         shell: bash
         run: bash .octopus-base-gradle/.github/scripts/gradle-download-retries.sh
-      # Keep the default setup-gradle paths so CodeQL can restore the quality or
-      # Sonar cache on a cold start. Disable task output reuse before autobuild.
-      - name: Require compilation during CodeQL extraction
-        run: |
-          printf '\norg.gradle.caching=false\n' >> "${GRADLE_USER_HOME:-$HOME/.gradle}/gradle.properties"
       - name: Initialize CodeQL
         uses: github/codeql-action/init@v4
         with:
@@ -240,6 +235,9 @@ jobs:
           db-location: ${{ runner.temp }}/codeql_databases
       - name: Autobuild
         uses: github/codeql-action/autobuild@v4
+        # Force compilation for extraction without changing the runner's Gradle home.
+        env:
+          GRADLE_OPTS: ${{ env.GRADLE_OPTS }} -Dorg.gradle.caching=false
       - name: Analyze
         uses: github/codeql-action/analyze@v4
         with:
