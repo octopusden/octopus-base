@@ -52,7 +52,7 @@ run() {
     BUILD_VERSION="$bv" \
     COORDS_FILE="$coords" \
     DRY_RUN="${DRY:-false}" \
-    PREFLIGHT_BUDGET="${BUDGET:-90}" \
+    PREFLIGHT_BUDGET="${BUDGET:-90}" PREFLIGHT_RETRY_DELAY="${RETRY_DELAY:-0}" \
     GITHUB_REPOSITORY="${REPO-octopusden/octopus-external-systems-client}" \
     REPO1_CODES="${REPO1_CODES:-404}" \
     EXPECT_COORDS="${COORDS-org.octopusden.octopus:client}" \
@@ -73,6 +73,9 @@ run() {
     local n=0
     [ -f "$STATE_DIR/calls.log" ] && n=$(grep -c 'maven2' "$STATE_DIR/calls.log")
     [ "$n" = "$WANT_REPO1_CALLS" ] || { ok=false; echo "  repo1 calls=$n expected=$WANT_REPO1_CALLS"; }
+  fi
+  if [ -n "${MAX_TIMEOUT:-}" ] && ! awk -v cap="$MAX_TIMEOUT" '$1 <= 0 || $1 > cap {exit 1}' "$STATE_DIR/timeouts"; then
+    ok=false; echo "  request timeout exceeds the preflight budget"
   fi
   # Only the status code is read, so a body must never be requested. Asserted on every
   # scenario rather than in one of its own: a regression to GET would otherwise stay green.
@@ -131,6 +134,18 @@ COORDS="$TWO_COORDS" REPO1_CODES="000 200" WANT_REPO1_CALLS=1 \
   run "stops asking once the verdict is already inconclusive" 0 "already inconclusive" "::error"
 REPO1_CODES=200 TAG_STATE=yes RELEASE_STATE=yes \
   run "does not call a tagged release complete without the log" 1 "octopus-release-log"
+echo "-- a 429 or 5xx is asked again; the log names the code ----------------------"
+REPO1_CODES="429 404" WANT_REPO1_CALLS=2 \
+  run "a 429 then 404: asked again, and the version is free" 0 "retry .*repo1 answered HTTP 429" "inconclusive"
+REPO1_CODES="503 404" WANT_REPO1_CALLS=2 \
+  run "a 5xx is asked again too" 0 "repo1 answered HTTP 503" "inconclusive"
+REPO1_CODES=429 WANT_REPO1_CALLS=3 \
+  run "only 429s: three asks, then inconclusive with the code" 0 "inconclusive::.*\(HTTP 429\)" "::error"
+REPO1_CODES="000 404" WANT_REPO1_CALLS=1 \
+  run "a dropped connection is not asked again" 0 "did not answer: HTTP 000" "retry"
+REPO1_CODES="429 404" BUDGET=5 MAX_TIMEOUT=5 WANT_REPO1_CALLS=2 run "both probes fit the remaining budget" 0 "the version is free"
+REPO1_CODES=429 RETRY_DELAY=5 BUDGET=3 WANT_REPO1_CALLS=1 \
+  run "no retry the budget cannot cover" 0 "inconclusive" "retry"
 COORDS="$TWO_COORDS" BUDGET=0 WANT_REPO1_CALLS=0 \
   run "stops asking once its time budget is spent, and proceeds" 0 "budget for this check is spent" "::error"
 COORDS="$TWO_COORDS" BUDGET=0 \
@@ -173,6 +188,10 @@ echo "-- finish mode: a re-dispatch completes a half-published release ---------
 # condition that makes finishing unsafe must keep today's stop.
 # Defaults only: a scenario overrides any of them by setting it in front of the call.
 env_finish() { FLOW="${FLOW:-hybrid}" REPO1_CODES="${REPO1_CODES:-200}" TAG_STATE="${TAG_STATE:-no}" RELEASE_STATE="${RELEASE_STATE:-no}" TAGS="${TAGS-v2.0.103 v2.0.104}" "$@"; }
+# A short rate limit: a half-published release re-dispatched to finish must not fall back
+# to a full build and an upload Central refuses because of a short rate limit.
+WANT_MODE=mode=finish REPO1_CODES="429 200" WANT_REPO1_CALLS=2 env_finish \
+  run "a half-published release survives a short 429 and finishes" 0 "Finishing an earlier release" "inconclusive"
 WANT_MODE=mode=finish env_finish \
   run "finishes when published, untagged, unreleased and newest (hybrid)" 0 "::notice title=Finishing an earlier release::" "::error|RELEASE_PUBLISH_CLASS"
 WANT_MODE=mode=finish TAGS='' env_finish \

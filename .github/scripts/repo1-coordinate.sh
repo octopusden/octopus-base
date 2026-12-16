@@ -9,17 +9,15 @@
 # release-log entries. Sharing the verdict would be wrong; sharing the request is not, and the
 # URL construction below has a subtlety that must not be re-derived in a second copy.
 #
-# repo1_coordinate_state <group:artifact> <version>
-#   prints: present | absent | unknown
+# repo1_coordinate_state <group:artifact> <version> [remaining seconds]
+#   prints: present | absent | unknown <http-code>
 #
 # `unknown` is not a soft `absent`. A 5xx, a rate limit, a proxy error and a dropped connection
-# all look alike here, and none of them is evidence about the version. What a caller does with
-# that is the caller's decision.
+# are none of them evidence about the version. The code (000 for no response at all) is there
+# for the log and for a caller that retries what is worth retrying; what a caller does with
+# `unknown` is the caller's decision.
 #
 REPO1_BASE="https://repo1.maven.org/maven2"
-# HEAD with short ceilings: only the status code is read and the requests are serial. The scenario
-# suites reach this through a `curl` stub on PATH, so neither value needs to be overridable.
-REPO1_NET=(-sS --head --connect-timeout 10 --max-time 20)
 
 repo1_coordinate_state() {
   local ga="$1" version="$2" grp art url code
@@ -28,10 +26,17 @@ repo1_coordinate_state() {
   # but kept literally by bash 3.2, which would build .../org\/octopusden/... and 404 every
   # coordinate. This form means the same thing to every bash.
   url="$REPO1_BASE/${grp//.//}/$art/$version/$art-$version.pom"
-  code=$(curl "${REPO1_NET[@]}" -o /dev/null -w '%{http_code}' "$url" 2>/dev/null)
+  # The recovery script uses the full timeout. Preflight shares a budget across all probes.
+  local timeout="${3:-20}"
+  if (( timeout <= 0 )); then echo 'unknown 000'; return; fi
+  if (( timeout > 20 )); then timeout=20; fi
+  if ! code=$(curl -sS --head --connect-timeout 10 --max-time "$timeout" -o /dev/null -w '%{http_code}' "$url" 2>/dev/null); then
+    echo 'unknown 000'
+    return
+  fi
   case "$code" in
     200) printf 'present\n' ;;
     404) printf 'absent\n' ;;
-    *)   printf 'unknown\n' ;;
+    *)   printf 'unknown %s\n' "${code:-000}" ;;
   esac
 }

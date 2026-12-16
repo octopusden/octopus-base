@@ -21,7 +21,7 @@ uses: octopusden/octopus-base/.github/workflows/common-<name>.yml@<ref>
 
 | File | Purpose |
 |---|---|
-| `common-check-and-register-release.yml` | Check and register a release |
+| `common-check-and-register-release.yml` | Check and register a release. **Deprecated**: use `register-release-immediately: true` on the release workflow |
 | `common-docker-build-deploy.yml` | Docker image build and deploy |
 | `common-gradle-dependency-submission.yml` | Resolve and submit Gradle dependencies on the trusted default branch |
 | `common-java-gradle-build.yml` | Java/Gradle build |

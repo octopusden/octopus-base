@@ -20,7 +20,10 @@
 #   DRY_RUN            "true" => never fail, report only
 #   GITHUB_REPOSITORY  owner/repo, for the "is it recorded on our side" lookup (optional)
 #   GH_TOKEN           token for that lookup (optional)
-#   PREFLIGHT_BUDGET   seconds the whole repo1 sweep may take (default 90)
+#   PREFLIGHT_BUDGET   seconds the whole repo1 sweep may take, retries included (default 90)
+#   PREFLIGHT_RETRY_DELAY
+#                      seconds before the first retry of a 429 or 5xx; doubled for the second
+#                      (default 5; set by the tests only)
 #   OCTOPUS_GITHUB_PACKAGES_PUBLICATIONS
 #                      publications this release routes to GitHub Packages (optional); only
 #                      named in a stop, because recover-release.sh does not publish them
@@ -66,6 +69,7 @@ GITHUB_REPOSITORY="${GITHUB_REPOSITORY:-}"
 # shellcheck source=/dev/null
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/repo1-coordinate.sh"
 PREFLIGHT_BUDGET="${PREFLIGHT_BUDGET:-90}"
+PREFLIGHT_RETRY_DELAY="${PREFLIGHT_RETRY_DELAY:-5}"
 # The request itself — HEAD, short ceilings, and why — lives in repo1-coordinate.sh, sourced
 # above. PREFLIGHT_BUDGET bounds the sweep as a whole, so a partial outage cannot turn a cheap
 # question into a long one.
@@ -132,7 +136,21 @@ for i in "${!COORDS[@]}"; do
   fi
   # The probe is shared with the #189 reconciler; only the verdict below is ours. See
   # repo1-coordinate.sh for why the split falls there.
-  state="$(repo1_coordinate_state "$ga" "$BUILD_VERSION")"
+  #
+  # A 429 or a 5xx is asked again, twice at most and only while the budget lasts: the answer
+  # decides between a normal release and finishing a half-published one, and for the latter a
+  # short rate limit used to mean a full build and an upload Central refuses (octopus-base#273).
+  # A dropped connection (000) is not retried — it already cost up to the probe's timeout.
+  state="$(repo1_coordinate_state "$ga" "$BUILD_VERSION" "$(( PREFLIGHT_BUDGET - (SECONDS - sweep_start) ))")"
+  delay="$PREFLIGHT_RETRY_DELAY"
+  for _ in 1 2; do
+    case "$state" in "unknown 429"|"unknown 5"??) : ;; *) break ;; esac
+    (( SECONDS - sweep_start + delay < PREFLIGHT_BUDGET )) || break
+    echo "  retry    $ga in ${delay}s (repo1 answered HTTP ${state#unknown })"
+    sleep "$delay"
+    state="$(repo1_coordinate_state "$ga" "$BUILD_VERSION" "$(( PREFLIGHT_BUDGET - (SECONDS - sweep_start) ))")"
+    delay=$(( delay * 2 ))
+  done
   case "$state" in
     present) echo "  PRESENT  $ga"; PRESENT+=("$ga") ;;
     absent)  echo "  free     $ga"; ABSENT+=("$ga") ;;
@@ -142,7 +160,7 @@ for i in "${!COORDS[@]}"; do
     # One unanswered coordinate already fixes the verdict as inconclusive — the branch below
     # is checked before any other — so every further request is provably wasted. In an outage
     # that is the difference between one timeout and one per publication.
-    *)   echo "  unknown  $ga (repo1 did not answer)"; UNKNOWN+=("$ga")
+    *)   echo "  unknown  $ga (repo1 did not answer: HTTP ${state#unknown })"; UNKNOWN+=("$ga (HTTP ${state#unknown })")
          if [ $((i + 1)) -lt "${#COORDS[@]}" ]; then
            echo "  skipped  ${COORDS[*]:$((i + 1))} (the verdict is already inconclusive)"
            UNKNOWN+=("${COORDS[@]:$((i + 1))}")
