@@ -13,6 +13,12 @@ for kind in ("gradle-build", "gradle-quality-gates", "gradle-security-reports",
     assert "uses: actions/cache@" not in text and "cache: 'gradle'" not in text
     assert text.count("uses: gradle/actions/setup-gradle@") == text.count("cache-read-only:")
     assert text.count("actions/cache/restore@") == text.count("actions/cache/save@")
+    if kind == "gradle-security-reports":
+        codeql = text.split("  codeql:", 1)[1].split("  trivy:", 1)[0]
+        assert "gradle/actions/setup-gradle@" in codeql
+        assert "gradle-home-cache-includes:" not in codeql
+        assert codeql.index("org.gradle.caching=false") < codeql.index("codeql-action/autobuild")
+        assert "check-codeql-sources.py" in codeql
     for step in text.split("\n      - ")[1:]:
         if "actions/cache/save@" in step or "gradle/actions/setup-gradle@" in step:
             assert "github.event.repository.default_branch" in step
