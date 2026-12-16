@@ -114,9 +114,12 @@ jobs:
           java-version: ${{ inputs.java-version }}
 
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: ${{ !(github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')) }}
 
-      - name: Cache Sonar analyzers and provisioned JRE
-        uses: actions/cache@v4
+      - name: Restore analyzers
+        id: analyzers
+        uses: actions/cache/restore@v4
         with:
           path: ~/.sonar/cache
           key: ${{ runner.os }}-sonar
@@ -194,3 +197,10 @@ jobs:
             -Dsonar.projectKey="${SONAR_PROJECT_KEY}" \
             -Dsonar.projectVersion="${SONAR_PROJECT_VERSION}" \
             -Dsonar.qualitygate.wait="${QUALITY_GATE_WAIT}"
+
+      - name: Save analyzers
+        if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.analyzers.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.sonar/cache
+          key: ${{ steps.analyzers.outputs.cache-primary-key }}

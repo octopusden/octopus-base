@@ -191,19 +191,28 @@ jobs:
           echo "Maven ${MAVEN_VERSION}: archive from ${from}, sha512 from ${sum_from}."
           "${dir}/apache-maven-${MAVEN_VERSION}/bin/mvn" -v
 
-      - name: Cache Sonar analyzers and provisioned JRE
-        uses: actions/cache@v4
+      - name: Restore analyzers
+        id: analyzers
+        uses: actions/cache/restore@v4
         with:
           path: ~/.sonar/cache
           key: ${{ runner.os }}-sonar
           restore-keys: ${{ runner.os }}-sonar
 
-      - name: Cache Maven repository
-        uses: actions/cache@v4
+      - name: Restore maven
+        id: maven
+        uses: actions/cache/restore@v4
         with:
-          path: ~/.m2/repository
-          key: ${{ runner.os }}-maven-${{ hashFiles('**/pom.xml') }}
-          restore-keys: ${{ runner.os }}-maven-
+          path: ${{ runner.temp }}/maven-downloads
+          key: ${{ runner.os }}-${{ runner.arch }}-maven-sonar-v1-${{ hashFiles('**/pom.xml', '**/.mvn/**') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-maven-sonar-v1-
+
+      - name: Seed the Maven repository
+        if: steps.maven.outputs.cache-matched-key != ''
+        run: |
+          mkdir -p ~/.m2/repository
+          mv "$RUNNER_TEMP/maven-downloads" "$RUNNER_TEMP/restored-maven"
+          cp -Rn "$RUNNER_TEMP/restored-maven/." ~/.m2/repository/
 
       # A reusable workflow runs against the caller's checkout, so this repo's scripts are fetched.
       - name: Resolve helper ref
@@ -308,3 +317,21 @@ jobs:
             -Dsonar.projectVersion="${SONAR_PROJECT_VERSION}" \
             -Dsonar.java.jdkHome="${BUILD_JAVA_HOME}" \
             -Dsonar.qualitygate.wait="${QUALITY_GATE_WAIT}"
+
+      - name: Save analyzers
+        if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.analyzers.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.sonar/cache
+          key: ${{ steps.analyzers.outputs.cache-primary-key }}
+
+      - name: Stage downloaded Maven dependencies
+        if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.maven.outputs.cache-hit != 'true'
+        run: python3 .octopus-base-sonar/.github/scripts/filter-maven-cache.py ~/.m2/repository "$RUNNER_TEMP/maven-downloads"
+
+      - name: Save maven
+        if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.maven.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/maven-downloads
+          key: ${{ steps.maven.outputs.cache-primary-key }}
