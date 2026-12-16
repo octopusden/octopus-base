@@ -207,6 +207,24 @@ jobs:
           key: ${{ runner.os }}-${{ runner.arch }}-maven-sonar-v1-${{ hashFiles('**/pom.xml', '**/.mvn/**') }}
           restore-keys: ${{ runner.os }}-${{ runner.arch }}-maven-sonar-v1-
 
+      # Older Sonar caches use a different archive path and include local installs.
+      # Only try the exact POM key on a disposable runner with no existing repository.
+      - name: Check for a clean Maven home
+        id: legacy-home
+        if: runner.environment == 'github-hosted' && steps.maven.outputs.cache-matched-key == ''
+        run: |
+          if [[ ! -e ~/.m2/repository && ! -L ~/.m2/repository ]]; then
+            echo "empty=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Restore previous Sonar cache for migration
+        id: legacy-maven
+        if: steps.legacy-home.outputs.empty == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.m2/repository
+          key: ${{ runner.os }}-maven-${{ hashFiles('**/pom.xml') }}
+
       - name: Seed the Maven repository
         if: steps.maven.outputs.cache-matched-key != ''
         run: |
@@ -234,6 +252,16 @@ jobs:
           ref: ${{ steps.helper-ref.outputs.sha }}
           path: .octopus-base-sonar
           sparse-checkout: .github/scripts
+
+      - name: Keep only remote downloads from the previous Sonar cache
+        if: steps.legacy-home.outputs.empty == 'true'
+        run: |
+          if [[ -d ~/.m2/repository ]]; then
+            mv ~/.m2/repository "$RUNNER_TEMP/legacy-maven"
+            if [[ "${{ steps.legacy-maven.outputs.cache-hit }}" == true ]]; then
+              python3 .octopus-base-sonar/.github/scripts/filter-maven-cache.py "$RUNNER_TEMP/legacy-maven" ~/.m2/repository
+            fi
+          fi
 
       - name: Find latest release tag
         id: latest-tag
