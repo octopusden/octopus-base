@@ -21,7 +21,8 @@ while [ $# -gt 0 ]; do
     -D) hdr="$2"; shift 2 ;;
     -X) method="$2"; shift 2 ;;
     -I) method="HEAD"; shift ;;
-    -w|-H|--connect-timeout|--max-time) shift 2 ;;
+    --max-time) max_time="$2"; shift 2 ;;
+    -w|-H|--connect-timeout) shift 2 ;;
     -sS|-s|-S) shift ;;
     -*) shift ;;
     *) url="$1"; shift ;;
@@ -35,6 +36,10 @@ next() { # counter-file list default
   [ -n "$v" ] && echo "$v" || echo "$def"
 }
 echo "$method $url" >> "$S/calls.log"
+if [[ "${STUB_SLOW_REPO1:-}" == 1 && "$url" == *repo1.maven.org* ]]; then
+  [[ "${max_time:-}" == 1 || "${max_time:-}" == 2 ]] || exit 28
+  sleep 3
+fi
 case "$url" in
   *manual/search/repositories*)
     code="${SEARCH_CODE:-200}"
@@ -46,6 +51,7 @@ EOF
     echo "$code" ;;
   *publisher/status*)
     st="$(next status_i "${STATUS_STATES:-VALIDATED}" VALIDATED)"
+    if [[ "${STUB_LATE_STATUS:-}" == 1 && "$st" == PUBLISHED ]]; then sleep 3; fi
     ver="${STATUS_VERSION:-2.5.0}"; grp="${STATUS_GROUP:-org.octopusden.octopus}"
     err="${STATUS_ERRORS:-}"
     if [ -n "$err" ]; then errj=",\"errors\":{\"pom\":\"$err\"}"; else errj=""; fi

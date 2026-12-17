@@ -17,7 +17,7 @@ command -v jq >/dev/null || { echo "jq is required"; exit 1; }
 
 pass=0; fail=0
 # Short deadlines/settling so the suite runs in seconds.
-common_env=(SEARCH_DEADLINE=3 VALIDATE_DEADLINE=60 PUBLISH_DEADLINE=6 CENTRAL_DEADLINE=6 CENTRAL_POLL_SECONDS=1 SETTLE_SECONDS=1
+common_env=(SEARCH_DEADLINE=3 VALIDATE_DEADLINE=60 CENTRAL_POLL_SECONDS=1 SETTLE_SECONDS=1
             MAVEN_USERNAME=u MAVEN_PASSWORD=p)
 
 # run <name> <expected-rc> <must-match> [<must-not-match>]
@@ -31,7 +31,7 @@ run() {
   fi
   local out="$STATE_DIR/out.txt" rc ok=true
   PATH="$here:$PATH" env "${common_env[@]}" \
-    BUILD_VERSION="${VERSION:-2.5.0}" STAGING_PROFILE_ID="${SPI-org.octopusden}" \
+    PUBLISH_DEADLINE="${PUBLISH_DEADLINE:-6}" CENTRAL_DEADLINE="${TEST_CENTRAL_DEADLINE:-6}" BUILD_VERSION="${VERSION:-2.5.0}" STAGING_PROFILE_ID="${SPI-org.octopusden}" \
     PUBLISH_LOG="$RUNNER_TEMP/publish.log" \
     RESUME_DEPLOYMENT_ID="${RESUME_ID:-}" REQUIRE_COORDS="${REQ_COORDS:-}" RELEASE_FLOW="${FLOW:-}" PUBLISH_POLL_SECONDS="${POLL:-1}" \
     bash "$SCRIPT" >"$out" 2>&1
@@ -99,8 +99,10 @@ STATUS_GAVS="octopus-quality-plugin app" POM_PACKAGING_BY="app=war" \
   "Only the pom checked on Maven Central::org.octopusden.octopus:app:2.5.0 \(packaging 'war'\): no known"
 STATUS_GAVS="app" POM_PACKAGING_BY="app=war" REPO1_CODES="200 429" run "a 429 on the pom of an unknown packaging is no answer" 1 \
   "did not answer for .*app-2.5.0.pom.* \(HTTP 429\)" "did not serve"
-REPO1_CODES="429 200" STUB_RETRY_AFTER=100 RETRY_AFTER_CAP=300 run "a Retry-After never runs past the deadline" 0 \
-  "cut to [0-9]+s: the deadline"
+REPO1_CODES="429 200" STUB_RETRY_AFTER=100 RETRY_AFTER_CAP=300 run "a Retry-After never runs past the deadline" 1 \
+  "cut to [0-9]+s: the deadline" "RELEASE_PUBLISH_CLASS=published"
+PUBLISH_DEADLINE=2 STUB_LATE_STATUS=1 STATUS_STATES="VALIDATED PUBLISHED" run "late Portal status is not success" 1 "did not reach PUBLISHED" "RELEASE_PUBLISH_CLASS=published"
+TEST_CENTRAL_DEADLINE=2 STUB_SLOW_REPO1=1 run "a late 200 cannot confirm publication" 1 "verification deadline reached" "RELEASE_PUBLISH_CLASS=published"
 unset STATUS_STATES PUBLISH_CODES
 
 echo "-- Portal lags repo1 while PUBLISHING -------------------------------------"

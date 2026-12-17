@@ -47,7 +47,7 @@ PORTAL="https://central.sonatype.com/api/v1/publisher"
 REPO1="https://repo1.maven.org/maven2"
 # Bearer must be base64 of "user:token" with no trailing newline and no line wrap.
 AUTH="Authorization: Bearer $(printf '%s' "${MAVEN_USERNAME}:${MAVEN_PASSWORD}" | base64 | tr -d '\n')"
-NET=(-sS --connect-timeout 15 --max-time 120)
+NET=(-sS --connect-timeout 15)
 
 # Deadlines (seconds) — overridable for the canary.
 #
@@ -137,7 +137,7 @@ esac
 # Response headers land in <OUTFILE>.headers (needed for Retry-After).
 http() {
   local method="$1" url="$2" out="$3" code
-  code=$(curl "${NET[@]}" -o "$out" -D "${out}.headers" -w '%{http_code}' -X "$method" -H "$AUTH" -H 'Accept: application/json' "$url" 2>/dev/null)
+  code=$(curl "${NET[@]}" --max-time "${4:-120}" -o "$out" -D "${out}.headers" -w '%{http_code}' -X "$method" -H "$AUTH" -H 'Accept: application/json' "$url" 2>/dev/null)
   if [ -z "$code" ]; then echo "000"; else echo "$code"; fi
 }
 
@@ -362,15 +362,27 @@ repo1_pause() { # interval
     echo "  waiting ${s}s, as repo1's Retry-After asks" >&2
   fi
   left=$(( deadline - $(now) ))
-  [ "$left" -ge 1 ] || left=1
+  [ "$left" -ge 0 ] || left=0
   if [ "$s" -gt "$left" ]; then s="$left"; echo "  (cut to ${s}s: the deadline)" >&2; fi
   echo "$s"
 }
 repo1_resume=0
 deadline=$(( $(now) + PUBLISH_DEADLINE ))
-while :; do
-  code=$(http POST "$PORTAL/status?id=$DID" "$STATUS_JSON")
+publication_time_left() {
+  left=$(( deadline - $(now) ))
+  if (( left <= 0 )); then
+    fail_resumable "Deployment $DID did not reach PUBLISHED within ${PUBLISH_DEADLINE}s (last state=${state:-unknown})."
+  fi
+}
+publication_status() {
+  publication_time_left
+  code=$(http POST "$PORTAL/status?id=$DID" "$STATUS_JSON" "$(( left < 120 ? left : 120 ))")
+  publication_time_left
   state=$(poll_state)
+}
+
+while :; do
+  publication_status
   echo "POST /status?id=$DID -> HTTP $code state=${state:-?}"
   case "$code" in
     401|403) fail_deterministic "POST /status -> HTTP $code while waiting for PUBLISHED (credentials/permissions)." ;;
@@ -388,11 +400,10 @@ while :; do
   # /status is unreachable too (state unknown). A repo1 error or a missing file means "not yet".
   if [ "$(now)" -lt "$repo1_resume" ]; then
     echo "  waiting for repo1 Retry-After while polling the Portal"
-  elif repo1_serves_all; then
+  elif repo1_serves_all "$deadline"; then
     lag_state="${state:-unknown}"
     # Tie the shortcut to this deployment: a deployment that has failed meanwhile is not released.
-    code=$(http POST "$PORTAL/status?id=$DID" "$STATUS_JSON")
-    state=$(poll_state)
+    publication_status
     echo "POST /status?id=$DID (re-check) -> HTTP $code state=${state:-?}"
     if [ "$state" = "FAILED" ]; then
       echo "::group::Deployment errors"; dump_errors; echo "::endgroup::"
@@ -407,11 +418,8 @@ while :; do
       repo1_resume=$(( $(now) + 10#$pause ))
     fi
   fi
-  if [ "$(now)" -ge "$deadline" ]; then
-    fail_resumable "Deployment $DID did not reach PUBLISHED within ${PUBLISH_DEADLINE}s (last state=${state:-unknown})."
-  fi
-  # Keep polling the Portal even during a repo1 backoff.
-  sleep "$PUBLISH_POLL_SECONDS"
+  publication_time_left
+  sleep "$(( left < PUBLISH_POLL_SECONDS ? left : PUBLISH_POLL_SECONDS ))"
 done
 
 # ---------------------------------------------------------------------------
@@ -441,7 +449,7 @@ else
     sleep "$remaining"
   fi
   while :; do
-    if repo1_serves_all; then
+    if [ "$(now)" -lt "$deadline" ] && repo1_serves_all "$deadline"; then
       echo "  OK   all ${REPO1_CHECKED} expected file(s)"
       break
     elif [ -n "$REPO1_UNANSWERED" ]; then
