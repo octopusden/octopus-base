@@ -157,6 +157,8 @@ jobs:
           distribution: ${{ inputs.java-distribution }}
           java-version: ${{ inputs.java-version }}
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: ${{ !(github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')) }}
       - name: Run OWASP Dependency-Check (report-only)
         run: ${{ inputs.dependency-check-command }}
       - name: Upload Dependency-Check SARIF
@@ -199,6 +201,9 @@ jobs:
         with:
           distribution: ${{ inputs.java-distribution }}
           java-version: ${{ inputs.java-version }}
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: ${{ !(github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')) }}
       # Autobuild runs Gradle out of our reach, so it gets Gradle's own retry only, not the
       # rerun the other Gradle jobs have. A reusable workflow runs against the caller's
       # checkout, so this repo's scripts are fetched.
@@ -227,12 +232,20 @@ jobs:
         uses: github/codeql-action/init@v4
         with:
           languages: ${{ inputs.codeql-languages }}
+          db-location: ${{ runner.temp }}/codeql_databases
       - name: Autobuild
         uses: github/codeql-action/autobuild@v4
+        # Force compilation for extraction without changing the runner's Gradle home.
+        env:
+          GRADLE_OPTS: ${{ env.GRADLE_OPTS }} -Dorg.gradle.caching=false
       - name: Analyze
         uses: github/codeql-action/analyze@v4
         with:
           category: ${{ inputs.codeql-category }}
+      - name: Check Java and Kotlin extraction
+        env:
+          LANGUAGES: ${{ inputs.codeql-languages }}
+        run: python3 .octopus-base-gradle/.github/scripts/check-codeql-sources.py "$LANGUAGES" "$RUNNER_TEMP/codeql_databases/java/src.zip"
       - name: Upload CodeQL report
         if: always()
         uses: actions/upload-artifact@v4

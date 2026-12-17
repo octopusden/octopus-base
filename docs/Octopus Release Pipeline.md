@@ -878,7 +878,9 @@ not answer or the publication is only partly there — then creates the tag at `
 release, and the run ends green so registration follows as usual. The routed publications are built from source by that run, from the same commit, not taken from the run that died.
 
 **Gradle checks the original commit.** Published POMs record the checked-out SHA in `scm/tag`.
-Finish mode compares every Central POM before continuing. For older POMs verify the original
+Before either Gradle upload, all selected generated POMs for that destination must match,
+including changes made by XML callbacks. The Portal file check also verifies every served
+POM on fresh and resumed releases. Finish mode compares every Central POM before continuing. For older POMs verify the original
 build and use `recover-release.sh`. A resume skips the Docker push and checks the exact set
 of deployment coordinates before Portal publication. It can verify the commit only after
 Central serves the POMs. A mismatch stops GitHub Packages, tagging and registration.

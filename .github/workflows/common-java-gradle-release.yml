@@ -967,7 +967,7 @@ jobs:
         run: |
           set -o pipefail
           . .octopus-base-helper/.github/scripts/export-signing-env.sh
-          ./gradlew -Pnexus=true -Dorg.gradle.internal.publish.checksums.insecure=true -PstagingProfileId="$STAGING_PROFILE_ID" --init-script "$RUNNER_TEMP/staging-profile.init.gradle" --init-script "$RUNNER_TEMP/publication-routing.init.gradle" --init-script .octopus-base-helper/.github/scripts/release-commit.init.gradle publishToSonatype closeSonatypeStagingRepository -PbuildVersion="$BUILD_VERSION" -Pversion="$BUILD_VERSION" --info -s 2>&1 | tee "$RUNNER_TEMP/publish.log"
+          OCTOPUS_UPLOAD_TARGET=sonatype ./gradlew --no-configuration-cache -Pnexus=true -Dorg.gradle.internal.publish.checksums.insecure=true -PstagingProfileId="$STAGING_PROFILE_ID" --init-script "$RUNNER_TEMP/staging-profile.init.gradle" --init-script "$RUNNER_TEMP/publication-routing.init.gradle" --init-script .octopus-base-helper/.github/scripts/release-commit.init.gradle publishToSonatype closeSonatypeStagingRepository -PbuildVersion="$BUILD_VERSION" -Pversion="$BUILD_VERSION" --info -s 2>&1 | tee "$RUNNER_TEMP/publish.log"
         env:
           STAGING_PROFILE_ID: ${{ inputs.staging-profile-id }}
           OCTOPUS_GITHUB_PACKAGES_PUBLICATIONS: ${{ inputs.github-packages-publications }}
@@ -992,15 +992,15 @@ jobs:
           PUBLISH_LOG: ${{ runner.temp }}/publish.log
           RESUME_DEPLOYMENT_ID: ${{ inputs.resume-deployment-id }}
           RELEASE_FLOW: gradle
+          REPO1_VERIFY_SHA: ${{ steps.built-commit.outputs.sha }}
           EXPECTED_COORDS_FILE: ${{ runner.temp }}/publication-coords.txt
 
-      - name: Verify the published commit after Portal resume
-        if: ${{ !inputs.dry-run && inputs.resume-deployment-id != '' }}
+      - name: Record the published commit after Portal verification
+        if: ${{ steps.portal-publish.outcome == 'success' }}
         env:
           BUILT_SHA: ${{ steps.built-commit.outputs.sha }}
         run: |
-          python3 .octopus-base-helper/.github/scripts/verify-release-commit.py "$RUNNER_TEMP/publication-coords.txt" "$BUILD_VERSION" "$BUILT_SHA"
-          echo "::notice title=Built commit (verified resume)::$BUILT_SHA"
+          echo "::notice title=Built commit (verified publication)::$BUILT_SHA"
           echo "Verified published commit $BUILT_SHA." >> "$GITHUB_STEP_SUMMARY"
 
 
@@ -1034,7 +1034,7 @@ jobs:
         run: |
           set -euo pipefail
           . .octopus-base-helper/.github/scripts/export-signing-env.sh
-          ./gradlew publishSelectedPublicationsToGitHubPackages \
+          OCTOPUS_UPLOAD_TARGET=GitHubPackages ./gradlew --no-configuration-cache publishSelectedPublicationsToGitHubPackages \
             --init-script .octopus-base-helper/.github/scripts/release-commit.init.gradle \
             --init-script "$RUNNER_TEMP/publication-routing.init.gradle" \
             -PbuildVersion="$BUILD_VERSION" -Pversion="$BUILD_VERSION" --info -s

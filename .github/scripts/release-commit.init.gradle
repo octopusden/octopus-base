@@ -1,16 +1,48 @@
-// Applied to both real Gradle uploads. Preserve consumer SCM fields.
+// Validate the whole destination before the first upload, including parallel subprojects.
+import org.gradle.api.publish.maven.tasks.GenerateMavenPom
+import org.gradle.api.publish.maven.tasks.PublishToMavenRepository
+
+def verifier = new File(initscript.sourceFile.parentFile, 'verify-release-commit.py')
 gradle.projectsEvaluated { g ->
-    if (gradle.parent != null) return
+    if (g.parent != null) return
     def sha = System.getenv('OCTOPUS_BUILT_SHA')
     if (!(sha ==~ /[0-9a-f]{40}/)) throw new GradleException('Missing built commit')
-    g.rootProject.allprojects { p ->
-        p.plugins.withId('maven-publish') {
-            p.publishing.publications.withType(org.gradle.api.publish.maven.MavenPublication).configureEach { pub ->
-                pub.pom.scm { scm ->
-                    scm.tag.set(sha)
-                    scm.tag.finalizeValue()
-                }
+    def target = System.getenv('OCTOPUS_UPLOAD_TARGET')
+    if (!(target in ['sonatype', 'GitHubPackages'])) throw new GradleException('Missing release destination')
+    def uploads = {
+        g.rootProject.allprojects.collectMany { p ->
+            p.tasks.withType(PublishToMavenRepository).findAll {
+                it.enabled && it.repository.name.equalsIgnoreCase(target)
+            }.toList()
+        }
+    }
+    def generator = { upload ->
+        upload.project.tasks.named("generatePomFileFor${upload.publication.name.capitalize()}Publication", GenerateMavenPom).get()
+    }
+    def selected = []
+    def check = g.rootProject.tasks.register('octopusVerifyReleasePoms') {
+        dependsOn { uploads().collect(generator) }
+        doLast {
+            def files = selected.collect { generator(it).destination.absolutePath }
+            if (!files) throw new GradleException("No POMs selected for ${target}")
+            def command = ['python3', verifier.absolutePath, '--generated', sha] + files
+            if (new ProcessBuilder(command).inheritIO().start().waitFor() != 0) {
+                throw new GradleException('Generated POM verification failed before upload')
             }
+        }
+    }
+    g.rootProject.allprojects.each { p ->
+        p.tasks.withType(PublishToMavenRepository).configureEach { dependsOn check }
+    }
+    // Consumer projectsEvaluated callbacks have now run. Validate the actual XML
+    // afterwards too, since withXml can still replace the SCM element.
+    g.taskGraph.whenReady { graph ->
+        graph.allTasks.findAll { it instanceof PublishToMavenRepository && it.enabled }.each { upload ->
+            if (!upload.repository.name.equalsIgnoreCase(target)) {
+                throw new GradleException("Unexpected release destination for ${upload.path}")
+            }
+            selected.add(upload)
+            upload.publication.pom.scm { scm -> scm.tag.set(sha) }
         }
     }
 }
