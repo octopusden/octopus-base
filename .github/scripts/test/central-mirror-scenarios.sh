@@ -158,7 +158,7 @@ if found != EXPECTED:
 
 # Where the mirror may appear at all. Everything that releases, publishes, or checks what is on
 # Central must answer from Central: a mirror that lags would give it wrong answers.
-ALLOWED = {".github/scripts/central-mirror.init.gradle", ".github/scripts/central-mirror-gradle.sh",
+ALLOWED = {".github/scripts/gradle-with-retry.sh", ".github/scripts/central-mirror.init.gradle", ".github/scripts/central-mirror-gradle.sh",
            ".github/scripts/central-mirror-maven.sh", ".github/scripts/test/central-mirror-scenarios.sh",
            ".github/scripts/test/central-mirror-fixture.sh",
            ".github/workflows/check-octopus-test-consumer.yml"} \
@@ -231,11 +231,15 @@ cat > "$mh/conf/settings.xml" <<'XML'
   </profiles>
 </settings>
 XML
+export GITHUB_ENV="$tmp/maven-env" RUNNER_TEMP="$tmp"
 cp "$mh/conf/settings.xml" "$tmp/settings.orig.xml"
 PATH="$mh/bin:$PATH" HOME="$tmp/mvn-home" bash "$MAVEN_HELPER" > "$tmp/maven.log" 2>&1; check \
   "the helper runs against the Maven on PATH" "it failed" "$tmp/maven.log"
 PATH="$mh/bin:$PATH" HOME="$tmp/mvn-home" bash "$MAVEN_HELPER" >> "$tmp/maven.log" 2>&1; check \
   "and runs again without error" "the second run failed" "$tmp/maven.log"
+backup="$(sed -n 's/^OCTOPUS_ORIGINAL_MAVEN_SETTINGS=//p' "$GITHUB_ENV")"
+cmp -s "$backup" "$tmp/settings.orig.xml"; check "saved original global settings once" "invalid backup"
+unset GITHUB_ENV
 [ -z "$(ls -A "$tmp/mvn-home")" ]; check \
   "it leaves ~/.m2/settings.xml, which setup-java writes, alone" "it wrote under HOME"
 
@@ -305,5 +309,46 @@ bash "$MAVEN_HELPER" "$tmp/plain.xml" > /dev/null 2>&1 && verify "$tmp/plain.xml
   "settings with no namespace, and an activeProfiles list of their own, are merged" "see the problems" "$tmp/verify.log"
 
 echo
+# Exercise both retry loops with a failed mirror and a healthy upstream.
+cat > "$tmp/mvn" <<'STUB'
+#!/usr/bin/env bash
+echo "$*" >> "$RUNNER_TEMP/calls"
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = --global-settings ]; then
+    cmp -s "$2" "$RUNNER_TEMP/settings.orig.xml"
+    exit $?
+  fi
+  shift
+done
+echo '[ERROR] Could not transfer artifact from mirror'
+exit 9
+STUB
+cat > "$tmp/gradlew" <<'STUB'
+#!/usr/bin/env bash
+echo "$OCTOPUS_CENTRAL_MIRROR" >> "$RUNNER_TEMP/gradle-calls"
+[ "$OCTOPUS_CENTRAL_MIRROR" = false ] && exit 0
+printf '* What went wrong:\nstatus code 429\n* Try:\n'
+exit 9
+STUB
+chmod +x "$tmp/mvn" "$tmp/gradlew"
+sed -n '/^      - name: Maven build$/,/^      - name: /p' "$root/.github/workflows/common-java-maven-build.yml" |
+  sed -n '/^        run: |$/,$p' | sed -n 's/^          //p' > "$tmp/build.sh"
+cp "$mh/conf/settings.xml" "$tmp/active.xml"
+PATH="$tmp:$PATH" OCTOPUS_ORIGINAL_MAVEN_SETTINGS="$backup" OCTOPUS_RETRY_DELAY_SECONDS=0 \
+  bash -eo pipefail "$tmp/build.sh" > "$tmp/retry.log" 2>&1 &&
+  grep -q 'tool=maven initial_mirror=true' "$tmp/retry.log" &&
+  [ "$(grep -c . "$tmp/calls")" = 2 ] &&
+  ! head -1 "$tmp/calls" | grep -q -- '--global-settings' &&
+  cmp -s "$tmp/active.xml" "$mh/conf/settings.xml"; check \
+  "only Maven retry bypasses mirror" "unexpected settings" "$tmp/retry.log"
+(
+  export OCTOPUS_CENTRAL_MIRROR=true OCTOPUS_RETRY_DELAY_SECONDS=0
+  bash "$root/.github/scripts/gradle-with-retry.sh" "$tmp/gradlew" build &&
+    [ "$OCTOPUS_CENTRAL_MIRROR" = true ]
+) > "$tmp/gradle.log" 2>&1 &&
+  grep -q 'tool=gradle initial_mirror=true' "$tmp/gradle.log" &&
+  [ "$(cat "$tmp/gradle-calls")" = "$(printf 'true\nfalse')" ]; check \
+  "only Gradle retry bypasses mirror" "unexpected flag" "$tmp/gradle.log"
+
 echo "passed=$pass failed=$fail"
 [ "$fail" = 0 ]

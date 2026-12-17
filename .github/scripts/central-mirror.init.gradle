@@ -8,7 +8,7 @@
 // environment, so a file left behind on a reused self-hosted runner stays inert in later jobs,
 // releases among them.
 //
-// What it does, in every repository list a build declares (settings plugins and buildscript,
+// What it does, in each explicitly approved repository list a build declares (settings plugins and buildscript,
 // pluginManagement, dependencyResolutionManagement, each project's buildscript and
 // repositories):
 //   - the mirror goes immediately BEFORE the first upstream repository: Maven Central, or the
@@ -43,10 +43,14 @@ def isUpstream = { repo ->
     return UPSTREAM.contains(url)
 }
 
-def newMirror = { RepositoryHandler repos ->
+// Gradle does not expose upstream content predicates. Only mirror public groups
+// explicitly approved by this build for this exact repository scope.
+def approved = [:].withDefault { new LinkedHashSet<String>() }
+def newMirror = { RepositoryHandler repos, Set groups ->
     def mirror = repos.maven { r ->
         r.name = MIRROR_NAME
         r.url = MIRROR_URL
+        r.content { filter -> groups.each { group -> filter.includeGroup(group) } }
         r.mavenContent { it.releasesOnly() }
     }
     repos.remove(mirror)
@@ -54,7 +58,8 @@ def newMirror = { RepositoryHandler repos ->
 }
 
 // Puts the mirror in front of the first upstream repository the list has or will get.
-def guard = { RepositoryHandler repos, String scope ->
+def guard = { RepositoryHandler repos, String scope, Set groups ->
+    if (!groups) return
     boolean busy = false
     def place = { repo ->
         if (busy || repos.findByName(MIRROR_NAME) != null || !isUpstream(repo)) {
@@ -62,7 +67,7 @@ def guard = { RepositoryHandler repos, String scope ->
         }
         busy = true
         try {
-            def mirror = newMirror(repos)
+            def mirror = newMirror(repos, groups)
             repos.add(repos.indexOf(repo), mirror)
         } finally {
             busy = false
@@ -74,12 +79,13 @@ def guard = { RepositoryHandler repos, String scope ->
 }
 
 // The pluginManagement list: empty means the Plugin Portal, until the build declares its own.
-def guardPlugins = { RepositoryHandler repos, String scope ->
+def guardPlugins = { RepositoryHandler repos, String scope, Set groups ->
+    if (!groups) return
     if (!repos.isEmpty()) {
-        guard(repos, scope)
+        guard(repos, scope, groups)
         return
     }
-    def mirror = newMirror(repos)
+    def mirror = newMirror(repos, groups)
     repos.add(mirror)
     def portal = repos.gradlePluginPortal()
     boolean busy = false
@@ -96,7 +102,7 @@ def guardPlugins = { RepositoryHandler repos, String scope ->
         } finally {
             busy = false
         }
-        guard(repos, scope)
+        guard(repos, scope, groups)
     }
     gradle.settingsEvaluated {
         if (standIn) {
@@ -106,17 +112,26 @@ def guardPlugins = { RepositoryHandler repos, String scope ->
 }
 
 gradle.beforeSettings { settings ->
+    def policy = new File(settings.settingsDir, '.github/central-mirror-groups.txt')
+    if (policy.isFile()) {
+        policy.eachLine('UTF-8') { line ->
+            def fields = line.trim().tokenize()
+            if (fields.size() == 2 && fields[1] ==~ /[A-Za-z0-9_.-]+/) {
+                approved[fields[0]].add(fields[1])
+            }
+        }
+    }
     String build = settings.rootDir.name
-    guard(settings.buildscript.repositories, "settings buildscript of ${build}")
-    guardPlugins(settings.pluginManagement.repositories, "pluginManagement of ${build}")
+    guard(settings.buildscript.repositories, "settings buildscript of ${build}", approved['settings-buildscript'])
+    guardPlugins(settings.pluginManagement.repositories, "pluginManagement of ${build}", approved['plugins'])
     // dependencyResolutionManagement exists from Gradle 6.8.
     if (settings.metaClass.respondsTo(settings, 'getDependencyResolutionManagement')) {
         guard(settings.dependencyResolutionManagement.repositories,
-            "dependencyResolutionManagement of ${build}")
+            "dependencyResolutionManagement of ${build}", approved['settings'])
     }
 }
 
 gradle.beforeProject { project ->
-    guard(project.buildscript.repositories, "buildscript of ${project.path} in ${project.rootDir.name}")
-    guard(project.repositories, "repositories of ${project.path} in ${project.rootDir.name}")
+    guard(project.buildscript.repositories, "buildscript of ${project.path} in ${project.rootDir.name}", approved['buildscript' + project.path])
+    guard(project.repositories, "repositories of ${project.path} in ${project.rootDir.name}", approved['project' + project.path])
 }

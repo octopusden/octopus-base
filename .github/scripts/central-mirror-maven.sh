@@ -25,7 +25,7 @@ else
 fi
 
 python3 - "$settings" <<'PY'
-import os, sys
+import os, sys, tempfile
 import xml.etree.ElementTree as ET
 
 path = sys.argv[1]
@@ -54,7 +54,18 @@ def text(parent, name, value):
     ET.SubElement(parent, q(name)).text = value
 
 profiles = child(root, "profiles")
-for old in [p for p in profiles.findall(q("profile")) if p.findtext(q("id")) == ID]:
+existing = [p for p in profiles.findall(q("profile")) if p.findtext(q("id")) == ID]
+# Keep the original file private and intact across repeated setup steps.
+if not existing and os.environ.get("GITHUB_ENV"):
+    with tempfile.NamedTemporaryFile(dir=os.getenv("RUNNER_TEMP"), delete=False) as backup:
+        if os.path.isfile(path) and os.path.getsize(path):
+            with open(path, "rb") as source:
+                backup.write(source.read())
+        else:
+            backup.write(b"<settings/>")
+    with open(os.environ["GITHUB_ENV"], "a") as env:
+        print("OCTOPUS_ORIGINAL_MAVEN_SETTINGS=" + backup.name, file=env)
+for old in existing:
     profiles.remove(old)
 profile = ET.SubElement(profiles, q("profile"))
 text(profile, "id", ID)

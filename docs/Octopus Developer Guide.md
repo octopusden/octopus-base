@@ -199,15 +199,20 @@ Set it on every calling job you want covered:
       resolve-from-central-mirror: true
 ```
 
-- **Gradle.** An init script (`.github/scripts/central-mirror.init.gradle`) goes into the Gradle user
-  home's `init.d`, so it also reaches the Gradle that CodeQL's autobuild starts. In every repository
+- **Gradle.** Each consuming build must also list approved public groups in
+  `.github/central-mirror-groups.txt` next to its settings file. Each line contains a scope and
+  an exact group, for example `project: org.slf4j` for the root or `project:app org.junit.jupiter`
+  for a subproject. Other scopes are `buildscript:` followed by the project path without its
+  leading colon, `settings-buildscript`, `settings` (dependency resolution) and `plugins`.
+  Only approve groups permitted in full by the upstream filters. A scope without entries
+  gets no mirror. An init script (`.github/scripts/central-mirror.init.gradle`) goes into the Gradle user
+  home's `init.d`, so it also reaches the Gradle that CodeQL's autobuild starts. In each approved repository
   list (settings `pluginManagement`, `dependencyResolutionManagement`, `buildscript` and each
   project's `repositories`) it puts the mirror immediately before the first Maven Central or Gradle
   Plugin Portal repository; the portal answers what it does not host with a redirect to Central.
   Repositories declared before them, such as GitHub Packages, keep their place, every repository
   stays, and a list with neither gets nothing. An empty `pluginManagement` list, which Gradle reads
-  as "the Plugin Portal", becomes the mirror followed by the portal. No build change is needed, and
-  under `FAIL_ON_PROJECT_REPOS` only the settings list changes. Each placement is logged as a
+  as "the Plugin Portal", becomes the mirror followed by the portal. Under `FAIL_ON_PROJECT_REPOS` only the settings list changes. Each placement is logged as a
   `Central mirror: ... before <repository> in <list>` line.
 - **Maven.** The mirror becomes an extra `<repository>` and `<pluginRepository>` in an active profile
   of the settings of the Maven the job installs (`conf/settings.xml`, merged; `~/.m2/settings.xml`
@@ -225,6 +230,10 @@ bytes as Central, and what a failing mirror does to a build. A file the mirror d
 is looked up on Central. A 429, a 5xx or a timeout from the mirror may instead fail the resolution,
 and Gradle takes all files of a module from the repository where it found its metadata, so a
 module whose POM is on the mirror but whose jar is not may fail rather than fall back.
+
+On a transfer retry the Gradle wrapper script disables the mirror for that invocation.
+The Maven build passes the saved original global settings to the second invocation.
+Both log the initial mirror state as `DOWNLOAD_RETRY_CONTEXT`. Other steps keep their settings.
 
 ### Release lines
 

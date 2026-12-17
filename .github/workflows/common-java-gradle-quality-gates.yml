@@ -63,7 +63,7 @@ on:
         type: boolean
         default: false
       resolve-from-central-mirror:
-        description: 'Resolve plugins and dependencies from Google''s mirror of Maven Central (maven-central.storage-download.googleapis.com) before Maven Central itself, which rate-limits GitHub-hosted runners with HTTP 429. Central and every other repository stay behind it, so a file the mirror lacks still comes from Central. Over HTTPS, with no credentials. A trial switch, off by default: off, nothing changes. Releases never use the mirror.'
+        description: 'Try the Google mirror of Maven Central for exact public groups approved per scope in .github/central-mirror-groups.txt. Scopes without entries stay unchanged. Off by default. Releases never use the mirror.'
         required: false
         type: boolean
         default: false

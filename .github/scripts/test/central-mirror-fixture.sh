@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Runs .github/scripts/central-mirror.init.gradle against REAL Gradle builds and checks the
-# repository lists it leaves behind, in every scope a build declares them in. Nothing is
+# repository lists it leaves behind, in every scope a build declares them in. Only local fixture dependencies are
 # resolved, so no request reaches the mirror or Central; only the wrapper's distribution is
 # downloaded.
 #
@@ -77,6 +77,10 @@ project() {
   cp "$WRAPPER_DIR/gradle/wrapper/gradle-wrapper.jar" "$d/gradle/wrapper/"
   printf 'distributionUrl=https\\://services.gradle.org/distributions/gradle-%s-bin.zip\n' "$version" \
     > "$d/gradle/wrapper/gradle-wrapper.properties"
+  mkdir -p "$d/.github"
+  for scope in plugins settings settings-buildscript project: project:sub buildscript: buildscript:sub; do
+    echo "$scope org.public"
+  done > "$d/.github/central-mirror-groups.txt"
   : > "$d/build.gradle"
   echo "$d"
 }
@@ -190,6 +194,32 @@ G
   [ "$rc" = 0 ] && has DRM "Google,$M,$C" && has "PR:" "" && has "PR:sub" ""; check \
     "FAIL_ON_PROJECT_REPOS: mirror in the settings list, none in a project, build configures" \
     "a project repository was added, or the settings list is wrong"
+
+  d="$(project "filters-$version")"
+  echo "rootProject.name = 'filters'" > "$d/settings.gradle"
+  echo "repositories { mavenCentral() }" > "$d/build.gradle"
+  : > "$d/.github/central-mirror-groups.txt"
+  run "$d" true && has "PR:" "$C" && has PM ""; check "no policy leaves repositories alone" "unexpected mirror"
+  printf 'project: org.public\nplugins org.example\n' > "$d/.github/central-mirror-groups.txt"
+  for group in public example; do
+    dir="$d/mirror/org/$group/lib/1"
+    mkdir -p "$dir"
+    echo "<project><modelVersion>4.0.0</modelVersion><groupId>org.$group</groupId><artifactId>lib</artifactId><version>1</version></project>" > "$dir/lib-1.pom"
+    : > "$dir/lib-1.jar"
+  done
+  cat > "$d/build.gradle" <<'G'
+repositories { mavenCentral { content { excludeGroup 'org.example' } } }
+repositories.getByName('OctopusCentralMirror').url = uri('mirror')
+configurations { permitted; blocked }
+dependencies { permitted 'org.public:lib:1'; blocked 'org.example:lib:1' }
+tasks.register('verifyFilter') {
+    doLast {
+        assert configurations.permitted.singleFile == file('mirror/org/public/lib/1/lib-1.jar')
+        assert configurations.blocked.incoming.artifactView { lenient true }.files.files.empty
+    }
+}
+G
+  run "$d" true --offline verifyFilter; check "excluded group stays out of project mirror" "filter failed"
 
   # The way the workflows install it: into the Gradle user home's init.d, which is also where
   # the Gradle that CodeQL's autobuild starts reads it.
