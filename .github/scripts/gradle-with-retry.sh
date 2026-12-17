@@ -57,7 +57,8 @@ while :; do
     retry_result other_failure
     exit "$rc"
   fi
-  if grep -qE "$deterministic" <<<"$report"; then
+  # Veto the retry on attempt one. A repeated transfer error still counts on attempt two.
+  if [ "$attempt" -eq 1 ] && grep -qE "$deterministic" <<<"$report"; then
     echo "Gradle failed on the code under test as well as on a download; not retrying." >&2
     retry_result other_failure
     exit "$rc"

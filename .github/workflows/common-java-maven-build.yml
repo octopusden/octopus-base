@@ -197,7 +197,8 @@ jobs:
               exit 0
             fi
 
-            if grep -qE "$deterministic" "$log"; then
+            # Veto the retry on attempt one. A repeated transfer error still counts on attempt two.
+            if [ "$attempt" -eq 1 ] && grep -qE "$deterministic" "$log"; then
               echo "Maven failed on the code under test, not on a transfer; not retrying." >&2
               retry_result other_failure
               exit "$rc"

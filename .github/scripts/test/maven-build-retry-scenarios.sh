@@ -139,6 +139,10 @@ ATTEMPT_SCRIPT="1 [ERROR] Could not transfer artifact x
 7 [ERROR] COMPILATION ERROR" OCTOPUS_RETRY_DELAY_SECONDS=0 \
 run "a second attempt can fail on compilation after a download recovers" 7 2 'result=other_failure'
 
+ATTEMPT_SCRIPT="1 [ERROR] Could not transfer artifact x
+9 [ERROR] Could not transfer artifact x\\n[ERROR] COMPILATION ERROR" OCTOPUS_RETRY_DELAY_SECONDS=0 \
+run "a mixed second failure still counts as a download failure" 9 2 'result=download_failure' 'result=other_failure'
+
 ATTEMPT_SCRIPT='1 [ERROR] Could not transfer artifact org.octopusden.octopus:octopus-parent:pom:2.0.10 from/to central: (bad_record_mac) Received fatal alert: bad_record_mac
 0 [INFO] BUILD SUCCESS' \
 run "the observed bad_record_mac is retried, and the retry succeeds" 0 2 '::warning title=Maven transfer retried::'

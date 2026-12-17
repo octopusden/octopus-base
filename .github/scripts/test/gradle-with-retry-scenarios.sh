@@ -95,6 +95,10 @@ ATTEMPT_SCRIPT="1 $(report "$plugin_lost")
 run "a second attempt can fail on compilation after a download recovers" 7 2 'result=other_failure'
 
 ATTEMPT_SCRIPT="1 $(report "$plugin_lost")
+9 $(report "Received status code 429. Compilation failed")" OCTOPUS_RETRY_DELAY_SECONDS=0 \
+run "a mixed second failure still counts as a download failure" 9 2 'result=download_failure' 'result=other_failure'
+
+ATTEMPT_SCRIPT="1 $(report "$plugin_lost")
 0 BUILD SUCCESSFUL" EXPECT_ARGV='^build --info$' \
 run "a plugin lost on a cold cache is retried once, with --info" 0 2 '::warning title=Gradle download retried::'
 
