@@ -1,13 +1,6 @@
 #!/usr/bin/env bash
 #
-# Finish mode only: which of this release's GitHub Packages publications are already there?
-#
-# A finishing release (central-preflight.sh) completes a run that published to Central and died
-# before its later steps. Whether that run reached "Publish to GitHub Packages" depends on where
-# it died, and a GitHub Packages version is immutable: publishing one that exists fails the run,
-# and a red run is never registered. So the publish step runs only when this says something is
-# missing.
-#
+# Inspect routed files before a retry or after a failed publish.
 # Inputs (env):
 #   ROUTED_FILE        `group:artifact:version<TAB>repository URL<TAB>file file ...` per routed
 #                      publication, written by list-routed-files.init.gradle with the publish
@@ -34,9 +27,8 @@
 set -uo pipefail
 
 ROUTED_FILE="${ROUTED_FILE:-}"
-RECOVER="Until then the version stays published and unrecorded: finish it with .github/scripts/recover-release.sh from an octopus-base checkout (Release Pipeline, 'Recovering a published, unrecorded release')."
 fail() { echo "::error title=GitHub Packages check failed::$*"; exit 1; }
-NO_LIST="The routed publications of this version could not be listed, so whether the earlier run published them is unknown. Nothing was published. Check the registry by hand and publish what is missing, then re-dispatch this release. ${RECOVER}"
+NO_LIST="The routed publications of this version could not be listed, so whether the earlier run published them is unknown. Inspect GitHub Packages manually."
 
 [ -n "$ROUTED_FILE" ] && [ -s "$ROUTED_FILE" ] || fail "$NO_LIST"
 [ -n "${GITHUB_OUTPUT:-}" ] || fail "No GITHUB_OUTPUT to report the result to."
@@ -48,18 +40,19 @@ http_head() {
     <<<"user = \"${GITHUB_PACKAGES_USERNAME:-}:${GITHUB_PACKAGES_TOKEN:-}\"" 2>/dev/null
 }
 
-declare -a present=() absent=() partial=()
+declare -a present=() absent=() partial=() poms=()
 while IFS=$'\t' read -r gav url files || [ -n "$gav" ]; do
   [ -n "$gav" ] || continue
-  [ "$gav" != "!" ] || fail "The files of routed publication '${url}' could not be read (see the listing above), so whether it is complete in GitHub Packages is unknown. Nothing was published. ${RECOVER}"
+  [ "$gav" != "!" ] || fail "The files of routed publication '${url}' could not be read (see the listing above), so whether it is complete in GitHub Packages is unknown. Inspect GitHub Packages manually."
   if [[ ! "$gav" =~ ^([A-Za-z0-9_.-]+):([A-Za-z0-9_.-]+):([A-Za-z0-9_.+-]+)$ ]]; then
     fail "Unusable routed publication '$gav'."
   fi
   g="${BASH_REMATCH[1]}"; a="${BASH_REMATCH[2]}"; v="${BASH_REMATCH[3]}"
+  if [[ ${VERIFY_PACKAGES_SHA:-} == true && "$v" != "${BUILD_VERSION:-}" ]]; then fail "Unexpected version for $gav."; fi
   base="${url%/}"
-  [[ "$base" =~ ^https:// ]] || fail "The registry for $gav is '$base', not an https URL; cannot check it."
+  [[ "$base" =~ ^https://maven\.pkg\.github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || fail "The registry for $gav is not an https URL for GitHub Packages; cannot check it."
   read -r -a names <<<"$files"
-  [ "${#names[@]}" -gt 0 ] || fail "No file is listed for $gav, so whether it is complete is unknown. Nothing was published. ${RECOVER}"
+  [ "${#names[@]}" -gt 0 ] || fail "No file is listed for $gav, so whether it is complete is unknown. Inspect GitHub Packages manually."
   dir="$base/$(printf '%s' "$g" | tr '.' '/')/$a/$v"
   have=0; miss=""
   for n in "${names[@]}"; do
@@ -68,10 +61,11 @@ while IFS=$'\t' read -r gav url files || [ -n "$gav" ]; do
     case "$code" in
       200|302) have=$((have+1)) ;;
       404)     miss="${miss:+$miss, }$n" ;;
-      *)       fail "GitHub Packages answered HTTP ${code} for $dir/$n, so whether $gav is there is unknown. Nothing was published; re-run when the registry answers." ;;
+      *)       fail "GitHub Packages answered HTTP ${code} for $dir/$n, so whether $gav is there is unknown. Re-run when the registry answers." ;;
     esac
   done
   if [ -z "$miss" ]; then
+    poms+=("$dir/$a-$v.pom")
     echo "  present  $gav (all ${have} file(s))"; present+=("$gav")
   elif [ "$have" -eq 0 ]; then
     echo "  missing  $gav"; absent+=("$gav")
@@ -84,14 +78,25 @@ done < "$ROUTED_FILE"
 # the first branch below would read as "all present" — skipping a publish that nothing checked.
 [ $(( ${#present[@]} + ${#absent[@]} + ${#partial[@]} )) -gt 0 ] || fail "$NO_LIST"
 
+if [[ ${VERIFY_PACKAGES_SHA:-} == true ]] && (( ${#partial[@]} || (${#absent[@]} && ${#present[@]}) )); then
+  echo "For manual uploads, set scm/tag in each POM to the verified original commit."
+fi
 if [ "${#partial[@]}" -gt 0 ]; then
-  fail "Only part of a routed publication is in GitHub Packages: ${partial[*]}. A publish that died part-way leaves exactly this, and publishing again would fail on the files that exist, since a version there is immutable. Delete that package version (or upload the missing files by hand), then re-dispatch this release. ${RECOVER}"
+  fail "Only part of a routed publication is in GitHub Packages: ${partial[*]}. Upload the missing files by hand or delete only the incomplete package version. Keep complete versions and publish any absent packages manually if others are complete."
 elif [ "${#absent[@]}" -eq 0 ]; then
+  if [[ ${VERIFY_PACKAGES_SHA:-} == true ]]; then
+    for i in "${!poms[@]}"; do
+      curl -fsSL --proto '=https' --connect-timeout 10 --max-time 30 --max-filesize 5242880 -K - "${poms[$i]}" \
+        <<<"user = \"${GITHUB_PACKAGES_USERNAME:-}:${GITHUB_PACKAGES_TOKEN:-}\"" |
+        python3 "$(dirname "$0")/verify-release-commit.py" --pom "${present[$i]}" "${OCTOPUS_BUILT_SHA:?}" ||
+        fail "Cannot confirm the original commit of ${present[$i]}. Check the original release before retrying."
+    done
+  fi
   echo "Every routed publication is completely in GitHub Packages; nothing to publish."
   echo "missing=false" >> "$GITHUB_OUTPUT"
 elif [ "${#present[@]}" -eq 0 ]; then
-  echo "None of the routed publications is in GitHub Packages; publishing them."
+  echo "None of the routed publications is in GitHub Packages."
   echo "missing=true" >> "$GITHUB_OUTPUT"
 else
-  fail "Only some routed publications are in GitHub Packages (present: ${present[*]}; missing: ${absent[*]}). Publishing all of them would fail on the ones that exist, since a version there is immutable. Publish the missing ones by hand, then re-dispatch this release. ${RECOVER}"
+  fail "Only some routed publications are in GitHub Packages (present: ${present[*]}; missing: ${absent[*]}). Publish the missing ones by hand. Do not delete the complete ones."
 fi

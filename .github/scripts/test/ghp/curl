@@ -18,4 +18,11 @@ echo "$method $url $cfg" >> "${STATE_DIR:?}/calls.log"
 i=$(cat "$STATE_DIR/i" 2>/dev/null || echo 0); i=$((i+1)); echo "$i" > "$STATE_DIR/i"
 code="$(echo "${GHP_CODES:-404}" | awk -v n="$i" '{ if (NF>=n) print $n; else print $NF }')"
 [ "$code" = "fail" ] && { echo "curl: (6) Could not resolve host" >&2; exit 6; }
-printf '%s' "$code"
+if [ "$method" = GET ]; then
+  [ "$code" = 200 ] || exit 22
+  sha="${POM_SHA-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}"
+  if [[ "$url" == */other-tool-*.pom ]]; then sha="${SECOND_SHA-$sha}"; fi
+  printf '<project><scm><tag>%s</tag></scm></project>' "$sha"
+else
+  printf '%s' "$code"
+fi

@@ -48,9 +48,9 @@ run() {
   if [ -n "${WANT_CALLS:-}" ] && [ "$(wc -l < "$STATE_DIR/calls.log" 2>/dev/null | tr -d ' ')" != "$WANT_CALLS" ]; then
     ok=false; echo "  calls: $(wc -l < "$STATE_DIR/calls.log" | tr -d ' ') expected $WANT_CALLS"
   fi
-  # Every request is a HEAD with the credential on stdin, never in argv.
-  if [ -s "$STATE_DIR/calls.log" ] && grep -qvE '^HEAD https://[^ ]+ user = "octopusden:s3cret"$' "$STATE_DIR/calls.log"; then
-    ok=false; echo "  a request was not a HEAD with the credential on stdin:"; sed 's/^/    /' "$STATE_DIR/calls.log"
+  # Every request is authenticated with the credential on stdin, never in argv.
+  if [ -s "$STATE_DIR/calls.log" ] && grep -qvE '^(HEAD|GET) https://[^ ]+ user = "octopusden:s3cret"$' "$STATE_DIR/calls.log"; then
+    ok=false; echo "  a request lacked the credential on stdin:"; sed 's/^/    /' "$STATE_DIR/calls.log"
   fi
   if $ok; then echo "PASS  $name"; pass=$((pass+1)); else
     echo "FAIL  $name"; fail=$((fail+1)); sed 's/^/    | /' "$out"
@@ -58,14 +58,49 @@ run() {
 }
 
 echo "-- the decision -----------------------------------------------------------"
-GHP_CODES="404 404" run "publishes when no file of the publication is there" 0 "missing=true" "publishing them"
+GHP_CODES="404 404" run "publishes when no file of the publication is there" 0 "missing=true" "None of the routed"
 GHP_CODES="200 200" WANT_CALLS=2 run "skips only when every file is there" 0 "missing=false" "nothing to publish"
 GHP_CODES="302 200" run "a redirect to the file counts as there" 0 "missing=false" "nothing to publish"
 GHP_CODES="200 404" run "refuses a publication with only its pom there" 1 "" "Only part of a routed publication.*missing: $A-3.2.7-all.jar"
 GHP_CODES="404 200" run "refuses a publication with only its jar there" 1 "" "Only part of a routed publication.*missing: $A-3.2.7.pom"
-ROUTED="$TWO" GHP_CODES="404 404 404" run "publishes when none of several is there" 0 "missing=true" "publishing them"
+ROUTED="$TWO" GHP_CODES="404 404 404" run "publishes when none of several is there" 0 "missing=true" "None of the routed"
 ROUTED="$TWO" GHP_CODES="200 200 200" run "skips when all of several are there" 0 "missing=false" ""
 ROUTED="$TWO" GHP_CODES="200 200 404" run "refuses when only some publications are there" 1 "" "Only some routed publications.*present: .*$A.*missing: .*other-tool"
+
+sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+export VERIFY_PACKAGES_SHA=true BUILD_VERSION=3.2.7 OCTOPUS_BUILT_SHA="$sha"
+GHP_CODES=200 ROUTED="$TWO" WANT_CALLS=5 run "verify both package POMs" 0 "missing=false" "nothing to publish"
+GHP_CODES=200 ROUTED="$TWO" SECOND_SHA=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb run "different second SHA" 1 "" "was built from"
+GHP_CODES=200 POM_SHA="" run "old package without SHA" 1 "" "lacks a unique"
+GHP_CODES="200 200 fail" run "POM GET fails" 1 "" "Cannot confirm"
+BUILD_VERSION=3.2.8 run "wrong version" 1 "" "Unexpected version"
+unset VERIFY_PACKAGES_SHA
+(
+  set -e
+  fixture=$(mktemp -d)
+  ln -s "$(cd "$here/../../.." && pwd)" "$fixture/.octopus-base-helper"
+  cd "$fixture"
+  printf '%s\n' '#!/bin/bash' 'printf "%s\\n" "$ONE" > "$OCTOPUS_ROUTED_FILE"' > gradlew
+  chmod +x gradlew
+  export PATH="$here/ghp:$PATH" STATE_DIR="$fixture" RUNNER_TEMP="$fixture" ONE ROUTED_FILE="$fixture/list" GITHUB_OUTPUT="$fixture/output"
+  for mode in hybrid resumed public packages; do
+    export RESUME_ID=''
+    case "$mode" in
+      hybrid) export HAS_CENTRAL=true RELEASE_FLOW=hybrid; expected='without uploading to Central' ;;
+      resumed) export RESUME_ID=123 HAS_CENTRAL=true RELEASE_FLOW=hybrid; expected='Leave resume-deployment-id empty' ;;
+      public) export HAS_CENTRAL=true RELEASE_FLOW=public; expected='recover-release.sh' ;;
+      packages) export HAS_CENTRAL=false RELEASE_FLOW=hybrid; expected='Retry the same version' ;;
+    esac
+    if GHP_CODES=fail bash "$here/../check-packages.sh" diagnose > diagnostic; then exit 1; fi
+    grep -q "$expected" diagnostic || exit 1
+    grep -q 'HTTP 000' diagnostic || exit 1
+    if grep -q 'Nothing was published' diagnostic; then exit 1; fi
+    echo "PASS  $mode advice survives an unreachable registry"
+  done
+  GHP_CODES=200 bash "$here/../check-packages.sh" > result
+  grep -q '^missing=false' "$GITHUB_OUTPUT" || exit 1
+  grep -q '^GET ' calls.log
+) || { echo "FAIL  package diagnosis or retry"; fail=$((fail+1)); }
 
 echo "-- never a guess ----------------------------------------------------------"
 GHP_CODES=401 run "fails on an auth error rather than reading it as missing" 1 "" "HTTP 401"
