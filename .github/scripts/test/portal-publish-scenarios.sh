@@ -52,6 +52,13 @@ run() {
 echo "-- happy path and guards -------------------------------------------------"
 STATUS_STATES="VALIDATING VALIDATED PUBLISHED" PUBLISH_CODES=204 REPO1_CODES=200 \
   run "publishes and verifies on Central" 0 "RELEASE_PUBLISH_CLASS=published" "Deterministic|Resumable"
+sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+REPO1_VERIFY_SHA="$sha" TEST_POM_SHA="$sha" STATUS_STATES="VALIDATED PUBLISHED" REPO1_CODES=200 \
+  run "fresh publication verifies the deployed POMs" 0 "RELEASE_PUBLISH_CLASS=published"
+REPO1_VERIFY_SHA="$sha" TEST_POM_SHA="$sha" TEST_MARKER_SHA=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb STATUS_STATES="VALIDATED PUBLISHED" REPO1_CODES=200 \
+  run "fresh publication rejects a different second SHA" 1 "does not confirm the original commit" "RELEASE_PUBLISH_CLASS=published"
+REPO1_VERIFY_SHA="$sha" RESUME_ID=abc STATUS_STATES="VALIDATED PUBLISHED" REPO1_CODES=200 \
+  run "resume rejects a missing published SHA" 1 "does not confirm the original commit" "RELEASE_PUBLISH_CLASS=published"
 STATUS_STATES="VALIDATED" STATUS_VERSION=9.9.9 \
   run "refuses a deployment of another version" 1 "refusing to publish" "POST .*/publisher/deployment"
 STATUS_STATES="VALIDATED" STATUS_GROUP=com.evil \

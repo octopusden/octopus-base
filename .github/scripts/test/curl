@@ -85,6 +85,11 @@ EOF
       for kv in ${POM_PACKAGING_BY:-}; do [ "${kv%%=*}" = "$d" ] && pk="${kv#*=}"; done
       if [ "$pk" = "none" ]; then pe=""; else pe="<packaging>$pk</packaging>"; fi
       printf '<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion>%s</project>\n' "$pe" > "$out"
+      if [[ -n "${TEST_POM_SHA:-}" ]]; then
+        sha=$TEST_POM_SHA
+        if [[ "$pk" == pom ]]; then sha=${TEST_MARKER_SHA-$sha}; fi
+        printf '<project><scm><tag>%s</tag></scm>%s</project>\n' "$sha" "$pe" > "$out"
+      fi
       # POM_STYLE: poms a line-based regex misreads (packaging is jar in both).
       case "${POM_STYLE:-}:$pk" in
         gradle:jar) printf '<?xml version="1.0"?>\n<!-- This module was also published with a richer model, Gradle metadata,  -->\n<!-- which should be used instead. Do not delete the following line which -->\n<!-- is to indicate to Gradle or any Gradle module metadata file consumer -->\n<!-- that they should prefer consuming it instead. -->\n<!-- do_not_remove: published-with-gradle-metadata -->\n<project><packaging>jar</packaging></project>\n' > "$out" ;;

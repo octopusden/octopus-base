@@ -32,7 +32,13 @@ with TemporaryDirectory() as tmp:
 workflow = (scripts.parent / "workflows/common-java-gradle-release.yml").read_text()
 assert workflow.count("scripts/release-commit.init.gradle") == 2
 assert workflow.index("Verify the original commit") < workflow.index("- name: Push to docker registry")
-assert workflow.index("- name: Publish deployment") < workflow.index("Verify the published commit") < workflow.index("- name: Publish to GitHub Packages")
+assert workflow.index("- name: Publish deployment") < workflow.index("Record the published commit") < workflow.index("- name: Publish to GitHub Packages")
 for step in ("Gradle build docker image", "Push to docker registry"):
     assert "inputs.resume-deployment-id == ''" in workflow.split("- name: " + step + "\n")[1].splitlines()[0]
 print("PASS Central commit checks and publication order")
+
+portal = workflow.split("- name: Publish deployment via Central Portal", 1)[1].split("      - name:", 1)[0]
+assert "REPO1_VERIFY_SHA: ${{ steps.built-commit.outputs.sha }}" in portal
+assert "inputs.resume-deployment-id" not in portal.split("if:", 1)[1].splitlines()[0]
+for target in ("sonatype", "GitHubPackages"):
+    assert f"OCTOPUS_UPLOAD_TARGET={target} ./gradlew --no-configuration-cache" in workflow
