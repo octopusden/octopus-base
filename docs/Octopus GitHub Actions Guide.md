@@ -67,9 +67,12 @@ Two things about the calling job are easy to get wrong:
   needs it for Sonatype and GPG; a component still on the deprecated `workflow_run` caller below
   needs it on both.
 
-Register inside the release run: add `register-release-immediately: true` to the `with:` above.
-The release run then registers the version right after tagging it, once the Central Portal step has
-confirmed that Maven Central serves every file of it.
+Register inside the release run: add `register-release-immediately: true` to the `with:` above,
+and pin an octopus-base version that has the phase-6 check (see the Release Pipeline guide). The
+release run then registers the version right after tagging it, once the Central Portal step has
+confirmed that Maven Central serves every file of it. With an older pin, such as the `@v2.7.1` in
+the example, that step waits only for each POM, so the version can be registered before its jar
+resolves.
 
 **Deprecated:** the older way is a separate caller, triggered by the release workflow finishing. It
 polls Maven Central again from a shared runner, so a rate limit there can leave a published release

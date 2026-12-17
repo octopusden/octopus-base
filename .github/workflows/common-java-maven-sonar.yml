@@ -191,19 +191,47 @@ jobs:
           echo "Maven ${MAVEN_VERSION}: archive from ${from}, sha512 from ${sum_from}."
           "${dir}/apache-maven-${MAVEN_VERSION}/bin/mvn" -v
 
-      - name: Cache Sonar analyzers and provisioned JRE
-        uses: actions/cache@v4
+      - name: Restore analyzers
+        id: analyzers
+        uses: actions/cache/restore@v4
         with:
           path: ~/.sonar/cache
           key: ${{ runner.os }}-sonar
           restore-keys: ${{ runner.os }}-sonar
 
-      - name: Cache Maven repository
-        uses: actions/cache@v4
+      - name: Restore maven
+        id: maven
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/maven-downloads
+          key: ${{ runner.os }}-${{ runner.arch }}-maven-sonar-v1-${{ hashFiles('**/pom.xml', '**/.mvn/**') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-maven-sonar-v1-
+
+      # Older Sonar caches use a different archive path and include local installs.
+      # Only try the exact POM key on a disposable runner with no existing repository.
+      - name: Check for a clean Maven home
+        id: legacy-home
+        if: runner.environment == 'github-hosted' && steps.maven.outputs.cache-matched-key == ''
+        run: |
+          if [[ ! -e ~/.m2/repository && ! -L ~/.m2/repository ]]; then
+            echo "empty=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Restore previous Sonar cache for migration
+        id: legacy-maven
+        if: steps.legacy-home.outputs.empty == 'true'
+        uses: actions/cache/restore@v4
         with:
           path: ~/.m2/repository
           key: ${{ runner.os }}-maven-${{ hashFiles('**/pom.xml') }}
-          restore-keys: ${{ runner.os }}-maven-
+
+      # Use the restored tree intact. Merging individual files into a reused
+      # repository could associate a local JAR with a remote origin marker.
+      - name: Seed the Maven repository
+        if: steps.maven.outputs.cache-matched-key != ''
+        run: |
+          test ! -e "$RUNNER_TEMP/sonar-maven-repository"
+          mv "$RUNNER_TEMP/maven-downloads" "$RUNNER_TEMP/sonar-maven-repository"
 
       # A reusable workflow runs against the caller's checkout, so this repo's scripts are fetched.
       - name: Resolve helper ref
@@ -225,6 +253,16 @@ jobs:
           ref: ${{ steps.helper-ref.outputs.sha }}
           path: .octopus-base-sonar
           sparse-checkout: .github/scripts
+
+      - name: Keep only remote downloads from the previous Sonar cache
+        if: steps.legacy-home.outputs.empty == 'true'
+        run: |
+          if [[ -d ~/.m2/repository ]]; then
+            mv ~/.m2/repository "$RUNNER_TEMP/legacy-maven"
+            if [[ "${{ steps.legacy-maven.outputs.cache-hit }}" == true ]]; then
+              python3 .octopus-base-sonar/.github/scripts/filter-maven-cache.py "$RUNNER_TEMP/legacy-maven" "$RUNNER_TEMP/sonar-maven-repository"
+            fi
+          fi
 
       - name: Find latest release tag
         id: latest-tag
@@ -262,7 +300,7 @@ jobs:
           set -euo pipefail
           echo "Building with $("${JAVA_HOME}/bin/java" -version 2>&1 | head -1)"
           # shellcheck disable=SC2086 # mvn-parameters is a parameter list, splitting is the point
-          mvn --batch-mode --update-snapshots install -DskipTests ${MVN_PARAMETERS:-}
+          mvn --batch-mode -Dmaven.repo.local="$RUNNER_TEMP/sonar-maven-repository" --update-snapshots install -DskipTests ${MVN_PARAMETERS:-}
 
       # sonar.java.jdkHome points the analyser back at the build JDK for the project's java.*.
       - name: Run Sonar analysis on the scanner JDK
@@ -298,7 +336,7 @@ jobs:
           # so anything past that rebuilds javadoc on the scanner JDK and fails. Consumers must
           # therefore register BOTH source roots at generate-sources, not generate-test-sources.
           # shellcheck disable=SC2086 # mvn-parameters is a parameter list, splitting is the point
-          mvn --batch-mode ${MVN_PARAMETERS:-} \
+          mvn --batch-mode -Dmaven.repo.local="$RUNNER_TEMP/sonar-maven-repository" ${MVN_PARAMETERS:-} \
             generate-sources \
             "org.sonarsource.scanner.maven:sonar-maven-plugin:${SCANNER_VERSION}:sonar" \
             "${reference_arg[@]}" \
@@ -308,3 +346,21 @@ jobs:
             -Dsonar.projectVersion="${SONAR_PROJECT_VERSION}" \
             -Dsonar.java.jdkHome="${BUILD_JAVA_HOME}" \
             -Dsonar.qualitygate.wait="${QUALITY_GATE_WAIT}"
+
+      - name: Save analyzers
+        if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.analyzers.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.sonar/cache
+          key: ${{ steps.analyzers.outputs.cache-primary-key }}
+
+      - name: Stage downloaded Maven dependencies
+        if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.maven.outputs.cache-hit != 'true'
+        run: python3 .octopus-base-sonar/.github/scripts/filter-maven-cache.py "$RUNNER_TEMP/sonar-maven-repository" "$RUNNER_TEMP/maven-downloads"
+
+      - name: Save maven
+        if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.maven.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/maven-downloads
+          key: ${{ steps.maven.outputs.cache-primary-key }}
