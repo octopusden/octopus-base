@@ -179,6 +179,53 @@ jobs:
       java-version: '21'
 ```
 
+### Resolving from the Maven Central mirror (trial)
+
+Maven Central rate-limits GitHub-hosted runners with HTTP 429, and a build that cannot reach it
+fails: retries and caches do not cover a limit that lasts for an hour, or a dependency the cache has
+not seen. `resolve-from-central-mirror: true` makes the build resolve from
+[Google's mirror of Maven Central](https://maven-central.storage-download.googleapis.com/maven2/)
+first, with Central still behind it. It is a trial switch, off by default; turning it off again needs
+no new octopus-base version.
+
+The input exists on the workflows that resolve for a build: `common-java-gradle-build`,
+`common-java-gradle-sonar`, `common-java-gradle-quality-gates`,
+`common-java-gradle-security-reports` (CodeQL and Dependency-Check),
+`common-gradle-dependency-submission`, `common-java-maven-build` and `common-java-maven-sonar`.
+Set it on every calling job you want covered:
+
+```yaml
+    with:
+      resolve-from-central-mirror: true
+```
+
+- **Gradle.** An init script (`.github/scripts/central-mirror.init.gradle`) goes into the Gradle user
+  home's `init.d`, so it also reaches the Gradle that CodeQL's autobuild starts. In every repository
+  list (settings `pluginManagement`, `dependencyResolutionManagement`, `buildscript` and each
+  project's `repositories`) it puts the mirror immediately before the first Maven Central or Gradle
+  Plugin Portal repository; the portal answers what it does not host with a redirect to Central.
+  Repositories declared before them, such as GitHub Packages, keep their place, every repository
+  stays, and a list with neither gets nothing. An empty `pluginManagement` list, which Gradle reads
+  as "the Plugin Portal", becomes the mirror followed by the portal. No build change is needed, and
+  under `FAIL_ON_PROJECT_REPOS` only the settings list changes. Each placement is logged as a
+  `Central mirror: ... before <repository> in <list>` line.
+- **Maven.** The mirror becomes an extra `<repository>` and `<pluginRepository>` in an active profile
+  of the settings of the Maven the job installs (`conf/settings.xml`, merged; `~/.m2/settings.xml`
+  from setup-java is not touched). It is not a `<mirror>`: that would replace Central, and a file
+  missing from the mirror would fail the build. Settings repositories come before those of the POM,
+  so the mirror is asked before a POM's own repositories too; Central comes last.
+
+The mirror is reached over HTTPS, holds releases only and gets no credentials: in Gradle it has none,
+in Maven its id matches no `<server>`. Releases and every check of what is on Central
+(`portal-publish.sh`, the preflight, `recover-release.sh`, `common-check-and-register-release`) never
+use it, because a mirror that lags behind Central would give them wrong answers.
+
+What the trial has yet to show: whether the mirror has every file our builds need and the same
+bytes as Central, and what a failing mirror does to a build. A file the mirror does not have (404)
+is looked up on Central. A 429, a 5xx or a timeout from the mirror may instead fail the resolution,
+and Gradle takes all files of a module from the repository where it found its metadata, so a
+module whose POM is on the mirror but whose jar is not may fail rather than fall back.
+
 ### Release lines
 
 A hybrid component's version is decided by the first TeamCity build of the chain, before anything
