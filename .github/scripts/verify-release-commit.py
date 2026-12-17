@@ -6,7 +6,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 
-def check_pom(data, gav, expected):
+def check_pom(data, gav, expected, recovery="Verify the original run and use recover-release.sh."):
     if b"<!DOCTYPE" in data:
         raise ValueError(f"{gav} contains a document type")
     root = ET.fromstring(data)
@@ -15,7 +15,7 @@ def check_pom(data, gav, expected):
     ns = root.tag[:-len("project")]
     tags = root.findall(f"{ns}scm/{ns}tag")
     if len(tags) != 1 or not re.fullmatch("[0-9a-fA-F]{40}", (tags[0].text or "").strip()):
-        raise ValueError(f"{gav} lacks a unique SCM commit. Verify the original run and use recover-release.sh.")
+        raise ValueError(f"{gav} lacks a unique SCM commit. {recovery}")
     actual = tags[0].text.strip()
     if actual.lower() != expected.lower():
         raise ValueError(f"{gav} was built from {actual}, checked out {expected}. Stop and verify the release.")
@@ -43,6 +43,9 @@ def central(coords, version, expected):
 
 if __name__ == "__main__":
     try:
-        central(*sys.argv[1:])
+        if sys.argv[1] == "--pom":
+            check_pom(sys.stdin.buffer.read(), sys.argv[2], sys.argv[3], "Verify the original run before manual recovery.")
+        else:
+            central(*sys.argv[1:])
     except (OSError, ValueError, ET.ParseError) as error:
         sys.exit(f"Release commit verification failed. {error}")

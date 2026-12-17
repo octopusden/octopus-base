@@ -229,14 +229,14 @@ start publishing to the wrong registry. Covered by
 |---|---|
 | Central preflight | `publish-to-nexus` and no `resume-deployment-id` |
 | Validate publication routing | `github-packages-publications` non-blank — **nothing else** |
-| Gradle build, docker build and push | not finish mode |
+| Gradle build, docker build and push | fresh build or dry run. Skip on finish, Portal resume or verified complete Packages-only retry |
 | Publication guard | `publish-to-nexus`, no `resume-deployment-id`, not finish mode — **including dry-run** |
 | Central checksum check | `publish-to-nexus`, no `resume-deployment-id`, not finish mode — **including dry-run** |
 | Publish to Sonatype | not dry-run, `publish-to-nexus`, no `resume-deployment-id`, not finish mode |
 | Publish via Central Portal | not dry-run, `publish-to-nexus`, not finish mode |
 | Check Central serves every file before finishing | finish mode |
-| Check GitHub Packages before finishing | finish mode and `github-packages-publications` non-blank |
-| Publish to GitHub Packages | not dry-run and `github-packages-publications` non-blank — in finish mode only when that check found the publications missing |
+| Check GitHub Packages before finishing | routed files on a real finish, Portal resume or Packages-only release |
+| Publish to GitHub Packages | not dry-run and `github-packages-publications` non-blank — when checked, only if every file is absent |
 
 *Finish mode* is set by the preflight; see
 [Finishing a half-published release](#finishing-a-half-published-release). It is never set in a
@@ -257,7 +257,7 @@ two registries are equally permanent. They are not: Central is immutable, while 
 version can be deleted, for a public package until it passes 5,000 downloads. The order buys the
 **failure state we would rather be in**. Central fails in far more ways, so putting it first means
 the common failure happens before anything is written to GitHub Packages and leaves nothing to
-clean up; the rarer reverse case leaves a package version that can be deleted and retried.
+clean up; if Packages fails next, inspect the files before retrying. Keep complete versions.
 
 > Publishing needs no PAT: the ambient `GITHUB_TOKEN` suffices. **Reading does** — that registry
 > authenticates every read, so a routed artifact is not reachable the way a Central one is. How
@@ -291,8 +291,8 @@ These scripts work together. An inconclusive preflight allows the build to proce
 | `list-publications.init.gradle` | Produces the coordinates from Gradle's publication model — no compilation — in a task, `octopusListPublications`, so after every configuration callback of the build, including a publication it adds in its own `projectsEvaluated`; and filters them to the release version. Leaves out the publications named in `github-packages-publications`, which never reach Central, and names each one with its selector in the step's output; the filter is per publication, so a coordinate that a Central publication still uploads stays listed. The filter applies only when the routing step would accept the whole list: one entry it would reject — unparseable, an unknown project or publication, or a project without a `GitHubPackages` repository — switches it off for every entry, with a *Routing list not applied* warning. Ignoring just that entry would let the valid ones drop their publications, and the coordinates left over could all be on Central, so a typo would surface as "already published" instead of at `Validate publication routing`. |
 | `central-files-served.sh` | Finish mode checks every expected file before tagging. For a 429, 5xx or connection failure it retries twice, waiting up to 30 seconds per retry. If a file is missing or Central remains unreachable, dispatch the release again later. For unknown packaging, inspect the files manually before using `recover-release.sh`. |
 | `repo1-files.sh` | Sourced by `portal-publish.sh` and `central-files-served.sh`: the files a coordinate must have on repo1 (pom; for a jar packaging also jar, sources and javadoc, for `atlassian-plugin`, `bundle` and `maven-plugin` jar and sources; the Gradle module when the pom announces one; an `.asc` each), read from the coordinate's pom. |
-| `list-routed-files.init.gradle` | Finish mode only: lists the files "Publish to GitHub Packages" would upload for each routed publication, with the repository URL, from the publish tasks the routing script selected, in a task of its own so that it reads them after every configuration callback of the build. Run with exactly that step's environment, so a build that shapes its routed publication on `OCTOPUS_GITHUB_PACKAGES_URL`, or signs it, is listed as it will be published. Compared with a real publish in `publication-routing-fixture.sh`. |
-| `github-packages-presence.sh` | Finish mode only: asks GitHub Packages, with the publish step's token, for every listed file of every routed publication. Publish when no file of any is there, skip when all files of all are, fail on anything else — a publish that died part-way leaves the first files. |
+| `list-routed-files.init.gradle` | Lists the files "Publish to GitHub Packages" would upload for each routed publication, with the repository URL, from the publish tasks the routing script selected, in a task of its own so that it reads them after every configuration callback of the build. Run with exactly that step's environment, so a build that shapes its routed publication on `OCTOPUS_GITHUB_PACKAGES_URL`, or signs it, is listed as it will be published. Compared with a real publish in `publication-routing-fixture.sh`. |
+| `github-packages-presence.sh` | Asks GitHub Packages, with the publish step's token, for every listed file of every routed publication. Publish when no file of any is there, skip when all files of all are, fail on anything else — a publish that died part-way leaves the first files. |
 | `central-preflight.sh` | Checks each coordinate on repo1 with a HEAD request. All requests and retry delays share a **90 s** budget by default. Each request gets at most 20 s or the remaining budget, whichever is shorter. After HTTP 429 or 5xx, the script retries up to twice, after 5 s and 10 s, only if the delay leaves time for another request. It logs the HTTP code for inconclusive checks and does not retry dropped connections. |
 
 The listing is essentially the whole cost: on the canary the repo1 sweep measured **0.09s** and
@@ -669,24 +669,30 @@ Packages rows at the end.
 | Portal validation rejects the deployment | — | — | — | — | Yes, but a staging repository and a `FAILED` deployment remain on the Portal side. A `FAILED` deployment can be neither published nor resumed — fix the cause and re-dispatch. |
 | Version already on Central | published earlier | varies | varies | varies | Caught by the preflight **before the build**. If it is a hybrid-flow release with neither tag nor release, and no newer version is tagged, the run **finishes** it instead — see [Finishing a half-published release](#finishing-a-half-published-release). Otherwise the error names which of the two situations it is — or says the recorded state could not be determined. Nothing is built, so this run leaves nothing behind and the earlier release's artifacts are untouched; what varies is whether that release was recorded. If the tag or the GitHub release is missing, run `recover-release.sh` (below). Otherwise release the next version — after checking `octopus-release-log` for the published version, because a tag and a release do not prove it was registered (see *Registration*). |
 | `PUBLISH_DEADLINE` expires while `PUBLISHING` and repo1 lacks a required file (pom, jar, sources or javadoc, or an `.asc`) | **yes, later** | no | no | no | Maven flow: yes, **Re-run failed jobs** on the same run. Gradle flow: re-dispatch with `resume-deployment-id` while the Portal still lists the deployment's components (hours); once Central serves every artifact, a **plain re-dispatch** of a hybrid-flow release finishes it — see [Finishing a half-published release](#finishing-a-half-published-release). Otherwise published, unrecorded. |
-| Run dies after the upload for any other reason | **yes** | no | no | no | **No.** Same state. |
+| Run dies after the upload for any other reason | **yes** | no | no | no | A hybrid Gradle release can finish after Central serves all files and the commit matches. Otherwise check the original run before manual recovery. |
 | Tag created, release creation fails | yes | yes | no | no | Partly — re-run the failed job; it adopts the tag. |
 | Registration fails | yes | yes | yes | no | No. `recover-release.sh` writes the entry; it leaves the tag and release alone. |
-| **GitHub Packages publish fails** after Central succeeded | yes | no | no | no | No, and the state is the one above *plus* an absent package. Recover the release with `recover-release.sh`; the version can then be published to GitHub Packages only by re-running that step, since the version cannot be re-published there either. |
-| Run dies **after** the GitHub Packages publish | yes | no | no | no | No. Central and the package are both permanent-as-published; **delete the package version before retrying**, or the retry fails on a version that already exists. |
+| GitHub Packages publish fails after Central | yes | no | no | no | Hybrid Gradle can finish after the checks below. Public releases require manual recovery. |
+| Run dies after GitHub Packages publish | varies | no | no | no | Keep complete packages. A retry can skip the upload after verification. |
 
-The rows marked **No** are the same underlying state: the artifacts are permanent, the record is
-absent, and the next release computes the same version — which the preflight stops before the
-build when it finds every coordinate of that attempt on Central, classified `deterministic`,
-rather than letting it die at the close step; if the publication set has changed since, or the
-check cannot complete, the build still runs and still dies there. Recovery is manual: create the tag on
-the commit that was actually built, create the release, and dispatch the registration. Tracking
-issue: octopus-base#189.
+### Recovering GitHub Packages
 
-A routed publication adds one repairable step to that recovery. A GitHub package version **can**
-be deleted — for a public package until it passes 5,000 downloads, after which it needs GitHub
-Support — so a half-finished release that left a package behind is cleaned up by deleting that
-version before retrying. Central offers no equivalent.
+Read the original Gradle error first. The diagnostic step inspects the routed files even if
+the publish failed. If the registry is unavailable, inspect it manually before retrying.
+
+* **Hybrid with Central** — fix the cause and restart with the original commit and version.
+  Leave `resume-deployment-id` empty once Central serves all files. With no existing tag,
+  release or newer tag, the run verifies the Central POMs and finishes without a second Central upload.
+* **Public with Central** — repair Packages first, then use `recover-release.sh` with the original
+  commit. That script does not upload packages. Restarting could build a different branch head.
+* **Packages only** — retry the same commit and version. If all files exist, the workflow
+  checks each POM's `scm/tag` against the checked-out SHA before skipping the build, Docker
+  push and package upload. Missing or conflicting commit evidence requires manual verification.
+
+For automatic recovery, an entirely absent set can be uploaded. Keep complete packages and
+publish absent ones manually if others are complete. For an incomplete package, upload the
+missing files manually or delete only that incomplete version if permitted. Preserve the
+original SHA in every manually published POM. Retry once all files are present or all are absent.
 
 ---
 
