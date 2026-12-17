@@ -689,6 +689,11 @@ the publish failed. If the registry is unavailable, inspect it manually before r
   checks each POM's `scm/tag` against the checked-out SHA before skipping the build, Docker
   push and package upload. Missing or conflicting commit evidence requires manual verification.
 
+Automatic Gradle recovery checks every existing package POM against the original SHA before
+skipping an upload, including hybrid finish and Portal resume. For public recovery with
+`recover-release.sh`, verify GitHub Packages manually. Verify older packages without an SCM tag
+against the original build before proceeding.
+
 For automatic recovery, an entirely absent set can be uploaded. Keep complete packages and
 publish absent ones manually if others are complete. For an incomplete package, upload the
 missing files manually or delete only that incomplete version if permitted. Preserve the

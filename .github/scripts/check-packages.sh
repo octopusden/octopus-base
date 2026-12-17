@@ -12,9 +12,8 @@ if [[ ${1:-} == diagnose ]]; then
   fi
   echo "::warning title=GitHub Packages publish failed::$advice Check the registry manually if the inspection below fails."
 fi
-if [[ $HAS_CENTRAL == false ]]; then
-  export VERIFY_PACKAGES_SHA=true
-fi
+# A Central POM cannot identify the contents of a separately repaired package.
+export VERIFY_PACKAGES_SHA=true
 set -euo pipefail
 . .octopus-base-helper/.github/scripts/export-signing-env.sh
 rm -f "$ROUTED_FILE"

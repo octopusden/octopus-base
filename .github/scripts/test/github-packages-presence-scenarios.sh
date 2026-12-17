@@ -99,7 +99,20 @@ unset VERIFY_PACKAGES_SHA
   done
   GHP_CODES=200 bash "$here/../check-packages.sh" > result
   grep -q '^missing=false' "$GITHUB_OUTPUT" || exit 1
-  grep -q '^GET ' calls.log
+  grep -q '^GET ' calls.log || exit 1
+  for resume in '' deployment-id; do
+    export HAS_CENTRAL=true RELEASE_FLOW=hybrid RESUME_ID="$resume" ONE="$TWO"
+    : > "$GITHUB_OUTPUT"
+    if SECOND_SHA=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb GHP_CODES=200 bash "$here/../check-packages.sh" > diagnostic 2>&1; then exit 1; fi
+    grep -q 'other-tool.*was built from' diagnostic || exit 1
+    [ ! -s "$GITHUB_OUTPUT" ] || exit 1
+    if SECOND_SHA='' GHP_CODES=200 bash "$here/../check-packages.sh" > diagnostic 2>&1; then exit 1; fi
+    grep -q 'manual recovery' diagnostic || exit 1
+    [ ! -s "$GITHUB_OUTPUT" ] || exit 1
+    GHP_CODES=404 bash "$here/../check-packages.sh" > diagnostic || exit 1
+    grep -qx 'missing=true' "$GITHUB_OUTPUT" || exit 1
+    echo "PASS  hybrid ${resume:-finish} checks the second package SHA and permits an absent set"
+  done
 ) || { echo "FAIL  package diagnosis or retry"; fail=$((fail+1)); }
 
 echo "-- never a guess ----------------------------------------------------------"
