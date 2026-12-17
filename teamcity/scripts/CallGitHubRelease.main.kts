@@ -8,13 +8,8 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.util.concurrent.TimeUnit
 
-// Triggers a GitHub release (repository_dispatch) and watches the resulting
-// workflow run. Fails FAST with an actionable TeamCity build problem when the
-// run concludes in failure — instead of blindly polling the release tag until a
-// bare timeout — and links to the run, where the reusable workflow's
-// "Diagnose & classify" step reports the cause and RELEASE_PUBLISH_RETRYABLE.
-// Arguments are unchanged for backward compatibility.
-
+// Verify an existing release before dispatch and check registration after success.
+// Arguments are unchanged for older TeamCity configurations.
 if (args.size != 6) {
     System.err.println("Arguments: octopusModule githubToken currentCommit versionToRelease timeoutInMinutes eventType")
     System.exit(-1)
@@ -42,7 +37,8 @@ for ((name, value) in listOf("octopusModule" to octopusModule, "versionToRelease
 }
 
 val repo = "octopusden/$octopusModule"
-val api = "https://api.github.com/repos/$repo"
+val apiRoot = "https://api.github.com"
+val api = "$apiRoot/repos/$repo"
 
 class Response(val statusCode: Int, val text: String) {
     // Null when the body is empty or not JSON: a 2xx is no guarantee of JSON (a proxy
@@ -67,6 +63,7 @@ fun request(method: String, url: String, body: String? = null): Response {
         // and would print a warning on every release build.
         val opened = URI(url).toURL().openConnection() as HttpURLConnection
         connection = opened
+        opened.instanceFollowRedirects = false
         opened.requestMethod = method
         opened.connectTimeout = 15000
         opened.readTimeout = 30000
@@ -114,6 +111,134 @@ fun fail(description: String): Nothing {
     System.exit(3)
     throw IllegalStateException() // unreachable; satisfies Nothing
 }
+
+val tagName = "v$versionToRelease"
+val web = "https://github.com/$repo"
+val releaseUrl = "$web/releases/tag/$tagName"
+val logRuns = "https://github.com/octopusden/octopus-release-log/actions/workflows/register-release.yml"
+val logApi = "$apiRoot/repos/octopusden/octopus-release-log/contents/$octopusModule.txt"
+
+// target_commitish can be "main" even for a release of an older commit.
+fun checkTag() {
+    var obj = get("$api/git/ref/tags/$tagName").successJson()?.optJSONObject("object")
+    for (depth in 0..5) {
+        val sha = obj?.optString("sha") ?: break
+        if (!Regex("[0-9a-fA-F]{40}").matches(sha)) break
+        when (obj?.optString("type")) {
+            "commit" -> {
+                if (!sha.equals(currentCommit, true))
+                    fail("$releaseUrl points to $sha, but this build requested $currentCommit. Check the version and commit.")
+                return
+            }
+            "tag" -> obj = get("$api/git/tags/$sha").successJson()?.optJSONObject("object")
+            else -> fail("Cannot resolve $tagName to a commit. Inspect $releaseUrl.")
+        }
+    }
+    fail("Cannot verify the commit of $tagName. Inspect $releaseUrl before retrying.")
+}
+
+fun Response.successJson(): JSONObject? = if (statusCode == 200) json() else null
+
+fun registered(): Boolean? {
+    val file = get(logApi).successJson() ?: return null
+    if (file.optString("encoding") != "base64") return null
+    val content = file.optString("content").replace("\n", "").replace("\r", "")
+    if (content.isBlank()) return null
+    val text = try {
+        String(java.util.Base64.getDecoder().decode(content), Charsets.UTF_8)
+    } catch (e: IllegalArgumentException) { return null }
+    return text.lineSequence().any { it.trim() == versionToRelease }
+}
+
+fun confirmRegistration(waitMinutes: Int, actions: String) {
+    var result = registered()
+    for (minute in 1..waitMinutes) {
+        if (result == true) break
+        TimeUnit.MINUTES.sleep(1L)
+        result = registered()
+    }
+    val help = "Check Register release in $actions and $logRuns. Re-run only the failed registration job. " +
+        "Legacy check-and-register.yml can take up to 90 minutes."
+    when (result) {
+        true -> println("$releaseUrl is registered for $currentCommit.")
+        false -> fail("$releaseUrl released but not registered. $help")
+        null -> fail("$releaseUrl released, registration unknown. Verify access to $logApi. $help")
+    }
+}
+
+// A truncated response cannot prove that a publication step did not run.
+fun jobs(id: Long): List<JSONObject>? {
+    val data = get("$api/actions/runs/$id/jobs?per_page=100").successJson() ?: return null
+    val items = data.optJSONArray("jobs") ?: return null
+    if (items.length() == 0 || data.optInt("total_count", -1) != items.length()) return null
+    return (0 until items.length()).map { items.optJSONObject(it) ?: return null }
+}
+
+fun beforeUpload(list: List<JSONObject>?): Boolean {
+    if (list == null) return false
+    var failedBeforeUpload = false
+    for (job in list) {
+        val steps = job.optJSONArray("steps") ?: return false
+        var failed = false
+        for (i in 0 until steps.length()) {
+            val step = steps.optJSONObject(i) ?: return false
+            val name = step.optString("name")
+            if (name == "Publish to Sonatype Nexus" && failed) failedBeforeUpload = true
+            if (step.optString("conclusion") == "failure") failed = true
+            if (name.startsWith("Publish ") || name == "Push to docker registry" ||
+                name == "Create release" || name.contains("before finishing")) {
+                if (step.optString("conclusion") != "skipped" || step.optString("status") != "completed") return false
+            }
+        }
+    }
+    return failedBeforeUpload
+}
+
+// Recognise only the workflow_run convention used by the legacy callers.
+// Unknown layouts require a confirmed log entry.
+fun deferredRegistration(name: String): Boolean {
+    if (name.isBlank()) return false
+    val active = get("$api/actions/workflows/check-and-register.yml").successJson()
+    if (active?.optString("state") != "active") return false
+    val file = get("$api/contents/.github/workflows/check-and-register.yml").successJson() ?: return false
+    val yaml = try {
+        String(java.util.Base64.getMimeDecoder().decode(file.optString("content")), Charsets.UTF_8)
+    } catch (e: IllegalArgumentException) { return false }
+    val trigger = yaml.substringAfter("  workflow_run:\n", "").substringBefore("\n\n")
+    val names = trigger.substringAfter("workflows: [", "").substringBefore("]").split(",")
+    return names.any { it.trim().trim('"', '\'') == name } &&
+        trigger.contains("completed") && !trigger.contains("branches") &&
+        yaml.contains("octopusden/octopus-base/.github/workflows/common-check-and-register-release.yml@")
+}
+
+fun finishSuccessfulRun(id: Long, url: String, name: String) {
+    checkTag()
+    val list = jobs(id) ?: fail("Cannot verify registration jobs in $url. Check $logRuns.")
+    val registration = list.filter { "Register release" in it.optString("name").split(" / ") }
+    if (registration.any { it.optString("conclusion") == "success" }) {
+        confirmRegistration(10, url)
+    } else if (registration.all { it.optString("conclusion") == "skipped" } &&
+        deferredRegistration(name)) {
+        println("$releaseUrl exists. Registration through check-and-register.yml is still to come.")
+    } else {
+        confirmRegistration(0, url)
+    }
+}
+
+val existing = get("$api/releases/tags/$tagName")
+if (existing.statusCode == 200) {
+    val release = existing.json()
+    if (release?.optString("tag_name") != tagName || release.optBoolean("draft", true))
+        fail("Cannot confirm a published release at $releaseUrl. Check the GitHub release.")
+    checkTag()
+    val marker = Regex("<!-- octopus-release-run: ([0-9]+)/[0-9]+ -->").find(release.optString("body"))
+    val origin = marker?.groupValues?.get(1)?.let { "$web/actions/runs/$it" } ?: "$web/actions"
+    confirmRegistration(0, origin)
+    println("Release already complete. No dispatch sent.")
+    System.exit(0)
+}
+if (existing.statusCode != 404)
+    println("Release lookup returned HTTP ${existing.statusCode}. Continuing with the workflow snapshot.")
 
 // List current repository_dispatch run IDs. Returns (ok, ids, reason): ok=false
 // means the listing call itself failed (so the snapshot is unreliable), and reason
@@ -228,7 +353,8 @@ while (true) {
             // 5xx) doesn't turn a real success into a false failure.
             while (true) {
                 val tag = get("$api/releases/tags/v$versionToRelease")
-                if (tag.statusCode / 100 == 2) {
+                if (tag.successJson()?.optString("tag_name") == tagName && tag.json()?.optBoolean("draft", true) == false) {
+                    finishSuccessfulRun(runId!!, runUrl ?: "$web/actions/runs/$runId", run.optString("name"))
                     println("Release tag v$versionToRelease is present.")
                     System.exit(0)
                 }
@@ -240,11 +366,13 @@ while (true) {
                 TimeUnit.MINUTES.sleep(1L)
             }
         } else {
-            fail(
-                "Release run for $repo $versionToRelease concluded '$conclusion'. See $runUrl " +
-                "(open the 'Diagnose & classify Sonatype publish failure' step for the cause and " +
-                "RELEASE_PUBLISH_RETRYABLE: deterministic => do not re-dispatch; transient => a re-dispatch may help)."
-            )
+            val advice = if (run.optInt("run_attempt", 0) == 1 && beforeUpload(jobs(runId!!))) {
+                "If this was temporary, re-run the failed jobs on GitHub, wait until the run succeeds, " +
+                    "then restart this build. It will check the finished release."
+            } else {
+                "Do not simply re-run. Follow the instructions in the failed step of the GitHub run."
+            }
+            fail("Release run for $repo $versionToRelease concluded '$conclusion'. See $runUrl. $advice")
         }
     }
 }

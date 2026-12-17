@@ -15,6 +15,7 @@ on:
     paths:
       - 'teamcity/scripts/**.main.kts'
       - '.github/scripts/test/teamcity-poller-smoke.sh'
+      - '.github/scripts/test/teamcity-poller-scenarios.py'
       - '.github/workflows/kts-compile-check.yml'
   workflow_dispatch: {}
 
@@ -78,3 +79,6 @@ jobs:
 
       - name: Smoke-test the release poller's HTTP client
         run: bash .github/scripts/test/teamcity-poller-smoke.sh
+
+      - name: Test release restart and failure guidance on loopback
+        run: python3 .github/scripts/test/teamcity-poller-scenarios.py
