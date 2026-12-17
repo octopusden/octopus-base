@@ -29,10 +29,15 @@ run() {
   if [ "${NO_LOG:-}" != "1" ]; then
     printf "Created staging repository '%s' at https://x/content/\n" "${LOG_REPO:-org.octopusden--abc}" > "$RUNNER_TEMP/publish.log"
   fi
+  if [[ -n "${RESUME_ID:-}" && -z "${EXPECTED_COORDS_FILE+x}" ]]; then
+    printf '%s\n' org.octopusden.octopus:octopus-quality-plugin \
+      org.octopusden.octopus-quality:org.octopusden.octopus-quality.gradle.plugin > "$RUNNER_TEMP/expected"
+  fi
   local out="$STATE_DIR/out.txt" rc ok=true
   PATH="$here:$PATH" env "${common_env[@]}" \
     PUBLISH_DEADLINE="${PUBLISH_DEADLINE:-6}" CENTRAL_DEADLINE="${TEST_CENTRAL_DEADLINE:-6}" BUILD_VERSION="${VERSION:-2.5.0}" STAGING_PROFILE_ID="${SPI-org.octopusden}" \
     PUBLISH_LOG="$RUNNER_TEMP/publish.log" \
+    EXPECTED_COORDS_FILE="${EXPECTED_COORDS_FILE-$RUNNER_TEMP/expected}" \
     RESUME_DEPLOYMENT_ID="${RESUME_ID:-}" REQUIRE_COORDS="${REQ_COORDS:-}" RELEASE_FLOW="${FLOW:-}" PUBLISH_POLL_SECONDS="${POLL:-1}" \
     bash "$SCRIPT" >"$out" 2>&1
   rc=$?
@@ -138,6 +143,21 @@ done
 # Gradle writes this marker into the pom of a module that also has a .module file.
 POM_STYLE=gradle REPO1_MISSING_SUFFIX=.module run "Gradle marker in the pom: .module is awaited" 1 "$TIMEOUT_RE" "$NO_RE"
 REPO1_MISSING_SUFFIX=.module run "without the marker .module is not awaited" 0 "$OK_RE"
+
+# Resume must reject both missing and unexpected coordinates before Portal publish.
+EXPECTED_COORDS_FILE='' RESUME_ID=dep-42 STATUS_STATES=VALIDATED \
+  run "resume needs the expected artifact set" 1 "Missing expected publication" "RELEASE_PUBLISH_CLASS=published"
+expected=$(mktemp)
+echo 'org.octopusden.octopus:one' > "$expected"
+EXPECTED_COORDS_FILE="$expected" RESUME_ID=dep-42 STATUS_GAVS="one extra" \
+  run "resume rejects an extra module" 1 "Wrong deployment" "RELEASE_PUBLISH_CLASS=published"
+EXPECTED_COORDS_FILE="$expected" RESUME_ID=dep-42 STATUS_GAVS=other \
+  run "resume rejects another component" 1 "Wrong deployment" "RELEASE_PUBLISH_CLASS=published"
+EXPECTED_COORDS_FILE="$expected" RESUME_ID=dep-42 STATUS_GAVS=one STATUS_STATES="VALIDATED PUBLISHED" \
+  run "resume matches the publication set" 0 "RELEASE_PUBLISH_CLASS=published"
+EXPECTED_COORDS_FILE="$expected" RESUME_ID=dep-42 STATUS_GAVS="one /" STATUS_STATES=VALIDATED \
+  run "resume refuses malformed extra purl" 1 "Malformed publication" "RELEASE_PUBLISH_CLASS=published"
+rm -f "$expected"
 
 # The GAV set of octopus-jira-api-plugin 2.1.2 (octopus-base#250): a pom module, two jar modules
 # with javadoc, and an atlassian-plugin module that Central accepted without a javadoc jar.

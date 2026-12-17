@@ -1,0 +1,16 @@
+// Applied to both real Gradle uploads. Preserve consumer SCM fields.
+gradle.projectsEvaluated { g ->
+    if (gradle.parent != null) return
+    def sha = System.getenv('OCTOPUS_BUILT_SHA')
+    if (!(sha ==~ /[0-9a-f]{40}/)) throw new GradleException('Missing built commit')
+    g.rootProject.allprojects { p ->
+        p.plugins.withId('maven-publish') {
+            p.publishing.publications.withType(org.gradle.api.publish.maven.MavenPublication).configureEach { pub ->
+                pub.pom.scm { scm ->
+                    scm.tag.set(sha)
+                    scm.tag.finalizeValue()
+                }
+            }
+        }
+    }
+}
