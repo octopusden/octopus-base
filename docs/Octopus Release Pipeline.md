@@ -598,7 +598,11 @@ its own: for a release published through the Portal, the publish confirms that C
 file before the tag (phase 6) — a release that does not publish to Central, such as a
 `release-artifact` one, registers with no Central check, as it has nothing there — and a
 Maven release whose Central plugin left no deployment id stops before the tag instead of skipping
-that check. A failed registration request turns the release run, and the TeamCity build that waits
+that check. Keep Maven logging enabled. Without a Portal deployment ID, the workflow requires
+both a standard Maven deploy goal and an upload confirmation. JVM diagnostics alone cannot
+confirm a deployment.
+
+A failed registration request turns the release run, and the TeamCity build that waits
 on it, red. Registration is still an asynchronous dispatch: the run does not wait for the entry to
 be written.
 

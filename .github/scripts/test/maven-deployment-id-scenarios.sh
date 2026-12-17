@@ -84,8 +84,20 @@ LOG='[INFO] --- maven-deploy-plugin:3.1.1:deploy (default-deploy) @ x ---
 [INFO] Uploaded to nexus: https://nexus.example/x.jar' \
   run "a deploy that is not Portal-bound still passes with an empty id" 0 "id=" "not Portal-bound" "::error"
 LOG='[INFO] Downloaded from central: https://repo.maven.apache.org/maven2/org/sonatype/central/central-publishing-maven-plugin/0.12.0/central-publishing-maven-plugin-0.12.0.pom' \
-  run "downloading the plugin is not running it" 0 "id=" "not Portal-bound" "::error"
+  run "a plugin download alone proves no upload" 1 "" "Unconfirmed Maven deployment"
+LOG='Picked up JAVA_TOOL_OPTIONS: -Dfile.encoding=UTF-8' \
+  run "quiet Maven with JVM stderr cannot bypass the check" 1 "" "Unconfirmed Maven deployment" "not Portal-bound"
+LOG='[INFO] --- deploy:3.1.1:deploy (default-deploy) @ x ---' \
+  run "a deploy goal without an upload cannot bypass the check" 1 "" "Unconfirmed Maven deployment"
+LOG='[INFO] --- deploy:3.1.1:deploy (default-deploy) @ x ---
+[INFO] Uploaded to github: https://maven.pkg.github.com/o/r/x.jar' \
+  run "Maven 3.9 standard upload" 0 "id=" "not Portal-bound"
+LOG="[INFO] --- deploy:3.1.1:deploy (default-deploy) @ x ---
+[INFO] Uploaded to github: https://maven.pkg.github.com/o/r/x.jar
+$GOAL" run "Portal goal wins over other uploads" 1 "" "No Portal deployment id"
 
 echo
+LOG=$'[INFO] --- deploy:3.1.1:deploy (default-deploy) @ x ---\n[INFO] Uploaded to github: https://example/x.jar\n[INFO] --- \e[32mcentral-publishing\e[0m:0.12.0:publish' \
+  run "colour cannot hide a Portal goal in a mixed reactor" 1 "" "No Portal deployment id"
 echo "RESULT: pass=$pass fail=$fail"
 [ "$fail" = 0 ]

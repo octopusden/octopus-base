@@ -57,11 +57,24 @@ repo1_retry_after() {
 repo1_miss() { # path code
   if [ "$2" = "404" ]; then REPO1_MISSING="$1"; else REPO1_UNANSWERED="$1 (HTTP ${2:-000})"; fi
 }
+# The two Portal waits each supply an absolute cutoff. Finish mode has its
+# own retry policy and keeps the original per-request limit.
+repo1_budget() {
+  REPO1_TIMEOUT=10
+  [ -n "${repo1_cutoff:-}" ] || return 0
+  local remaining=$(( repo1_cutoff - $(date +%s) ))
+  if (( remaining <= 0 )); then
+    REPO1_UNANSWERED="$1 (verification deadline reached)"
+    return 1
+  fi
+  if (( remaining < REPO1_TIMEOUT )); then REPO1_TIMEOUT=$remaining; fi
+}
 repo1_head() { # path under repo1 -> 0 when it answers 200; otherwise records the miss
   local code
   [ -z "${REPO1_SERVED[$1]:-}" ] || return 0
   : > "$REPO1_HDR"
-  if ! code=$(curl -sS -I --connect-timeout 5 --max-time 10 -o /dev/null -D "$REPO1_HDR" -w '%{http_code}' "$REPO1/$1" 2>/dev/null); then
+  repo1_budget "$1" || return 1
+  if ! code=$(curl -sS -I --connect-timeout 5 --max-time "$REPO1_TIMEOUT" -o /dev/null -D "$REPO1_HDR" -w '%{http_code}' "$REPO1/$1" 2>/dev/null); then
     repo1_retry_after
     REPO1_UNANSWERED="$1 (HTTP ${code:-000}, transfer cut off)"
     return 1
@@ -72,7 +85,8 @@ repo1_head() { # path under repo1 -> 0 when it answers 200; otherwise records th
   return 1
 }
 repo1_serves_all() { # 0 only when every expected file answers 200; stops at the first miss
-  local c grp rest art ver base code pkg f
+  local c grp rest art ver base code pkg f repo1_cutoff="${1:-}"
+  repo1_budget "repo1" || return 1
   local -a files=() all=()
   REPO1_MISSING=""; REPO1_UNANSWERED=""; REPO1_UNKNOWN=""; REPO1_POM_ONLY=""; REPO1_RETRY_AFTER=""
   # Defence in depth: phase 3 already refuses an empty list, and an empty one must never pass.
@@ -84,7 +98,8 @@ repo1_serves_all() { # 0 only when every expected file answers 200; stops at the
       # A cut-off transfer can leave a truncated body with 200: require curl's exit 0 as well.
       : > "$REPO1_HDR"
       # Nothing is believed from a transfer that did not complete, not even a 404.
-      if ! code=$(curl -sS --connect-timeout 5 --max-time 10 -o "$PKG_POM" -D "$REPO1_HDR" -w '%{http_code}' "$REPO1/$base.pom" 2>/dev/null); then
+      repo1_budget "$base.pom" || return 1
+      if ! code=$(curl -sS --connect-timeout 5 --max-time "$REPO1_TIMEOUT" -o "$PKG_POM" -D "$REPO1_HDR" -w '%{http_code}' "$REPO1/$base.pom" 2>/dev/null); then
         repo1_retry_after
         REPO1_UNANSWERED="$base.pom (HTTP ${code:-000}, transfer cut off)"
         return 1
@@ -129,5 +144,6 @@ repo1_serves_all() { # 0 only when every expected file answers 200; stops at the
     echo "::group::Files awaited on repo1 (${#all[@]})"; printf '  %s\n' "${all[@]}"; echo "::endgroup::"
   fi
   for f in "${all[@]}"; do repo1_head "$f" || return 1; done
+  repo1_budget "final file" || return 1
   REPO1_CHECKED=${#all[@]}
 }
