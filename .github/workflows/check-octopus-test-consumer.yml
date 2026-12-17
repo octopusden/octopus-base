@@ -140,6 +140,8 @@ jobs:
         run: bash .github/scripts/validate-workflow-naming.sh .
       - name: Test reusable workflow lint on consumer fixtures
         run: python3 .github/scripts/test/workflow-lint-scenarios.py
+      - name: Dependency cache scenarios
+        run: python3 .github/scripts/test/dependency-cache-scenarios.py
       - name: Runner label scenarios
         run: bash .github/scripts/test/runner-label-scenarios.sh
       # The meta-runner carries its own copy of this script - TeamCity cannot source one
