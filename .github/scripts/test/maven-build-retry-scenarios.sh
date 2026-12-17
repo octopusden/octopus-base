@@ -92,6 +92,9 @@ exit "${line%% *}"
 STUB
   chmod +x "$dir/bin/mvn"
 
+  mkdir -p "$dir/bin"
+  printf '%s\n' '#!/bin/bash' 'echo "$1" >> "$COUNTER.sleep"' > "$dir/bin/sleep"
+  chmod +x "$dir/bin/sleep"
   ( cd "$dir/ws" && PATH="$dir/bin:$PATH" \
       COUNTER="$dir/counter" ATTEMPTS="$dir/attempts" ARGV="$dir/argv" \
       RUNNER_TEMP="$dir/runner-temp" MVN_PARAMETERS="${MVN_PARAMETERS:-}" \
@@ -99,6 +102,19 @@ STUB
   rc=$?
   attempts="$(cat "$dir/counter" 2>/dev/null || echo 0)"
 
+  if [ "$eattempts" = 2 ]; then
+    local expected=download_failure
+    if [ "$erc" = 0 ]; then expected=success; elif [ "$erc" = 7 ]; then expected=other_failure; fi
+    if [ -n "${OCTOPUS_RETRY_DELAY_SECONDS:-}" ]; then
+      [ "$(cat "$dir/counter.sleep")" = "$OCTOPUS_RETRY_DELAY_SECONDS" ] || ok=false
+    else
+      [[ "$(cat "$dir/counter.sleep")" =~ ^(1[2-7][0-9]|180)$ ]] || ok=false
+    fi
+    [ "$(grep '^DOWNLOAD_RETRY ' "$out")" = "DOWNLOAD_RETRY tool=maven result=started
+DOWNLOAD_RETRY tool=maven result=$expected" ] || ok=false
+  elif [ -e "$dir/counter.sleep" ] || grep -q '^DOWNLOAD_RETRY ' "$out"; then
+    ok=false
+  fi
   [ "$rc" = "$erc" ] || { ok=false; echo "  rc: want $erc, got $rc"; }
   [ "$attempts" = "$eattempts" ] || { ok=false; echo "  mvn attempts: want $eattempts, got $attempts"; }
   grep -qE "$want" "$out" || { ok=false; echo "  missing: $want"; }
@@ -119,6 +135,10 @@ STUB
 }
 
 # --- the failure that motivated the change -----------------------------------------------
+ATTEMPT_SCRIPT="1 [ERROR] Could not transfer artifact x
+7 [ERROR] COMPILATION ERROR" OCTOPUS_RETRY_DELAY_SECONDS=0 \
+run "a second attempt can fail on compilation after a download recovers" 7 2 'result=other_failure'
+
 ATTEMPT_SCRIPT='1 [ERROR] Could not transfer artifact org.octopusden.octopus:octopus-parent:pom:2.0.10 from/to central: (bad_record_mac) Received fatal alert: bad_record_mac
 0 [INFO] BUILD SUCCESS' \
 run "the observed bad_record_mac is retried, and the retry succeeds" 0 2 '::warning title=Maven transfer retried::'

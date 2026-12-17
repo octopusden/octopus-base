@@ -46,12 +46,28 @@ exit "${line%% *}"
 STUB
   chmod +x "$dir/ws/gradlew"
 
-  ( cd "$dir/ws" && COUNTER="$dir/counter" ATTEMPTS="$dir/attempts" ARGV="$dir/argv" \
+  mkdir -p "$dir/bin"
+  printf '%s\n' '#!/bin/bash' 'echo "$1" >> "$COUNTER.sleep"' > "$dir/bin/sleep"
+  chmod +x "$dir/bin/sleep"
+  ( cd "$dir/ws" && PATH="$dir/bin:$PATH" COUNTER="$dir/counter" ATTEMPTS="$dir/attempts" ARGV="$dir/argv" \
       GRADLE_USER_HOME="$dir/gradle-home" RUNNER_TEMP="$dir/runner-temp" \
       "${RUNNER_SHELL[@]}" "bash '$script' ./gradlew ${GRADLE_ARGS:-build}" ) >"$out" 2>&1
   rc=$?
   attempts="$(cat "$dir/counter" 2>/dev/null || echo 0)"
 
+  if [ "$eattempts" = 2 ]; then
+    local expected=download_failure
+    if [ "$erc" = 0 ]; then expected=success; elif [ "$erc" = 7 ]; then expected=other_failure; fi
+    if [ -n "${OCTOPUS_RETRY_DELAY_SECONDS:-}" ]; then
+      [ "$(cat "$dir/counter.sleep")" = "$OCTOPUS_RETRY_DELAY_SECONDS" ] || ok=false
+    else
+      [[ "$(cat "$dir/counter.sleep")" =~ ^(1[2-7][0-9]|180)$ ]] || ok=false
+    fi
+    [ "$(grep '^DOWNLOAD_RETRY ' "$out")" = "DOWNLOAD_RETRY tool=gradle result=started
+DOWNLOAD_RETRY tool=gradle result=$expected" ] || ok=false
+  elif [ -e "$dir/counter.sleep" ] || grep -q '^DOWNLOAD_RETRY ' "$out"; then
+    ok=false
+  fi
   [ "$rc" = "$erc" ] || { ok=false; echo "  rc: want $erc, got $rc"; }
   [ "$attempts" = "$eattempts" ] || { ok=false; echo "  gradle attempts: want $eattempts, got $attempts"; }
   grep -qE "$want" "$out" || { ok=false; echo "  missing: $want"; }
@@ -74,6 +90,10 @@ STUB
 plugin_lost="Plugin [id: 'org.octopusden.octopus-quality', version: '3.3.0'] was not found in any of the following sources:\\n\\n- Gradle Core Plugins (plugin is not in 'org.gradle' namespace)\\n- Plugin Repositories (could not resolve plugin artifact 'org.octopusden.octopus-quality:org.octopusden.octopus-quality.gradle.plugin:3.3.0')"
 
 # --- the failure that motivated the change --------------------------------
+ATTEMPT_SCRIPT="1 $(report "$plugin_lost")
+7 $(report "Compilation error")" OCTOPUS_RETRY_DELAY_SECONDS=0 \
+run "a second attempt can fail on compilation after a download recovers" 7 2 'result=other_failure'
+
 ATTEMPT_SCRIPT="1 $(report "$plugin_lost")
 0 BUILD SUCCESSFUL" EXPECT_ARGV='^build --info$' \
 run "a plugin lost on a cold cache is retried once, with --info" 0 2 '::warning title=Gradle download retried::'
