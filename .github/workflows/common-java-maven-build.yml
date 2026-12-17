@@ -149,14 +149,6 @@ jobs:
           echo "Maven ${MAVEN_VERSION}: archive from ${from}, sha512 from ${sum_from}."
           "${dir}/apache-maven-${MAVEN_VERSION}/bin/mvn" -v
 
-      - name: Save verified Maven distribution
-        if: steps.maven-pin.outputs.sha512 != '' && steps.maven-dist.outputs.cache-hit != 'true' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-        uses: actions/cache/save@v4
-        continue-on-error: true
-        with:
-          path: ${{ runner.temp }}/maven-3.10.0/maven.tar.gz
-          key: ${{ steps.maven-dist.outputs.cache-primary-key }}
-
       # Retrying is not a convenience. Without it a single corrupted TLS record while Maven
       # resolves a dependency fails the build, and this workflow runs in the octopus-test
       # canary, which is a required check on every octopus-base pull request — so one packet
@@ -256,6 +248,14 @@ jobs:
             echo "::warning title=Maven transfer retried::Attempt ${attempt} failed on a transfer error, not on the code under test; retrying once. Recurrence is a cost, not a fix — see TD-002."
             attempt=$((attempt + 1))
           done
+
+      - name: Save verified Maven distribution
+        if: steps.maven-pin.outputs.sha512 != '' && steps.maven-dist.outputs.cache-hit != 'true' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/maven-3.10.0/maven.tar.gz
+          key: ${{ steps.maven-dist.outputs.cache-primary-key }}
 
       - name: Save maven
         if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.maven.outputs.cache-hit != 'true'
