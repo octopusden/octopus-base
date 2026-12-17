@@ -55,7 +55,7 @@ class Stub(BaseHTTPRequestHandler):
         if route.startswith("actions/runs?"):
             return self.send({"workflow_runs": [{"id": 7, "html_url": "https://example/run"}] if server.posts else []})
         if route == "actions/runs/7":
-            failed = case in ("before", "after", "unknown", "again", "finish", "tagging")
+            failed = case in ("before", "after", "unknown", "again", "finish", "tagging", "preflight")
             return self.send({"name": "Gradle Release", "status": "completed", "run_attempt": 2 if case == "again" else 1,
                               "conclusion": "failure" if failed else "success"})
         if route == "actions/runs/7/jobs?per_page=100":
@@ -67,6 +67,13 @@ class Stub(BaseHTTPRequestHandler):
             if case in ("before", "again", "finish"):
                 name = "Check Central serves every file before finishing" if case == "finish" else "Gradle build"
                 steps.insert(0, {"name": name, "status": "completed", "conclusion": "failure"})
+            if case == "preflight":
+                steps[:0] = [
+                    {"name": "Preflight — is this version already on Maven Central?",
+                     "status": "completed", "conclusion": "failure"},
+                    {"name": "Check Central serves every file before finishing",
+                     "status": "completed", "conclusion": "skipped"},
+                ]
             if case == "tagging":
                 steps.append({"name": "Create release", "status": "completed", "conclusion": "failure"})
             if case not in ("legacy", "disabled", "unrelated"):
@@ -90,6 +97,7 @@ with HTTPServer(("127.0.0.1", 0), Stub) as server, TemporaryDirectory() as tmp:
     source = source.replace("https://api.github.com", "http://127.0.0.1:" + str(server.server_port))
     script.write_text(re.sub(r"TimeUnit\.\w+\.sleep\(\d+L\)", "Unit", source))
     for case, posts, code, message in [
+        ("preflight", 1, 3, "Do not simply re-run"),
         ("matched", 0, 0, "No dispatch sent"), ("annotated", 0, 0, "No dispatch sent"),
         ("wrong", 0, 3, "b" * 40), ("missing", 0, 3, "released but not registered"),
         ("unreadable", 0, 3, "registration unknown"), ("outage", 1, 0, "is registered"),

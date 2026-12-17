@@ -184,7 +184,11 @@ fun beforeUpload(list: List<JSONObject>?): Boolean {
             val step = steps.optJSONObject(i) ?: return false
             val name = step.optString("name")
             if (name == "Publish to Sonatype Nexus" && failed) failedBeforeUpload = true
-            if (step.optString("conclusion") == "failure") failed = true
+            if (step.optString("conclusion") == "failure") {
+                // A failed Central preflight can mean an earlier run published this version.
+                if (name == "Preflight — is this version already on Maven Central?") return false
+                failed = true
+            }
             if (name.startsWith("Publish ") || name == "Push to docker registry" ||
                 name == "Create release" || name.contains("before finishing")) {
                 if (step.optString("conclusion") != "skipped" || step.optString("status") != "completed") return false
