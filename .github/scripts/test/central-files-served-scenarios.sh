@@ -31,7 +31,7 @@ run() {
   local out="$STATE_DIR/out" rc ok=true
   [ "${NO_FILE:-}" = 1 ] || printf '%s\n' "${COORDS-$LIB
 $MARKER}" > "$STATE_DIR/coords"
-  PATH="$here:$PATH" COORDS_FILE="$STATE_DIR/coords" BUILD_VERSION=2.5.0 RUNNER_TEMP="$STATE_DIR" \
+  PATH="$here:$PATH" COORDS_FILE="$STATE_DIR/coords" BUILD_VERSION=2.5.0 RUNNER_TEMP="$STATE_DIR" RETRY_DELAY=0 \
     "$BASH" "$SCRIPT" > "$out" 2>&1
   rc=$?
   [ "$rc" = "$erc" ] || { ok=false; echo "  rc=$rc expected=$erc"; }
@@ -58,11 +58,21 @@ POM_STYLE=gradle run "finishes with the Gradle module served" 0 "serves all 12 e
 REPO1_MISSING_SUFFIX="-2.5.0.jar" run "a missing file means wait, then re-dispatch" 1 "Re-dispatch the same version once repo1 serves every file"
 
 echo "-- never a guess ----------------------------------------------------------"
-POM_PACKAGING=war run "refuses a packaging with no known file set, without telling to wait" 1 \
+REPO1_POM_FOR_UNKNOWN=1 POM_PACKAGING=war run "refuses a packaging with no known file set, without telling to wait" 1 \
   "cannot be checked::.*octopus-quality-plugin:2.5.0 \(packaging 'war'\).*recover-release.sh" "Re-dispatch the same version"
 NO_FILE=1 run "refuses when nothing was listed" 1 "Central files not checked"
 COORDS='' run "refuses an empty list" 1 "Central files not checked"
-REPO1_CODES="200 500" run "an unanswered request is a miss, not a pass" 1 "does not serve"
+REPO1_CODES="200 500" run "an unanswered request is not a pass" 1 "did not answer for .*\(HTTP 500\)" "serves all"
+REPO1_CODES="429 200" run "a short 429 is asked again and the release finishes" 0 \
+  "did not answer for .*\(HTTP 429\); asking again in 0s" "Maven Central did not answer::"
+REPO1_CODES="429 200" STUB_RETRY_AFTER=1 run "a Retry-After is waited out before asking again" 0 "asking again in 1s"
+REPO1_CODES="200 404" run "a missing file is not asked again" 1 "does not serve every file yet" "asking again"
+REPO1_CODES="200 000" run "a dropped connection is no answer, with code 000" 1 "did not answer for .*\(HTTP 000\)" "does not serve"
+REPO1_CODES="200 429" run "a 429 is reported as no answer, not as a missing file" 1 \
+  "Maven Central did not answer::.*\(HTTP 429\).*rate-limiting this runner" "does not serve"
+REPO1_CODES="429" run "a 429 on the pom is no answer either" 1 "did not answer for .*plugin-2.5.0.pom \(HTTP 429\)" "does not serve"
+HEAD_CURL_FAIL=1 run "a cut-off HEAD cannot confirm a file despite HTTP 200" 1 "transfer cut off" "serves all"
+POM_CURL_FAIL=1 run "a pom transfer cut off is no answer" 1 "transfer cut off" "does not serve"
 
 echo "-- what it asks ----------------------------------------------------------"
 WANT_CALL="HEAD https://repo1.maven.org/maven2/$BASE-sources.jar" \

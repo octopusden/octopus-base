@@ -223,6 +223,12 @@ jobs:
       - name: Maven build retry scenarios
         shell: bash
         run: bash .github/scripts/test/maven-build-retry-scenarios.sh
+      # Also an inline step body, extracted the same way. A Maven release that ran the Central
+      # plugin and left no deployment id must stop before the tag: nothing else would confirm
+      # Central serves it before it is registered.
+      - name: Maven deployment id scenarios
+        shell: bash
+        run: bash .github/scripts/test/maven-deployment-id-scenarios.sh
       # The Gradle counterpart. Same two halves: a lost plugin or dependency download costs a
       # second attempt with --info, and a compile error or a failing test does not.
       - name: Gradle retry scenarios

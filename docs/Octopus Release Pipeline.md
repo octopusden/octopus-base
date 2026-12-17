@@ -138,7 +138,8 @@ to an `octopus-base` tag.
 
 **`check-and-register.yml`** — triggered by `workflow_run` on the *completed* release workflow.
 It calls `common-check-and-register-release.yml`, which polls Maven Central for the artifact and
-then registers the release.
+then registers the release. **Deprecated**: set `register-release-immediately: true` in
+`release.yml` and delete this workflow (see *Registration*, route B).
 
 Both funnel into `common-register-release.yml`, the shared tail that fires the dispatch.
 
@@ -157,8 +158,9 @@ flowchart TD
     RR --> LOG["repository_dispatch: register-release<br/>to octopus-release-log"]
 ```
 
-Route A is off by default. Route B is how most components register, which is why a release that
-fails **after** publishing never registers: route B is gated on the release run succeeding.
+Route A is off by default but is the route to use. Route B is how most components still register,
+which is why a release that fails **after** publishing never registers: route B is gated on the
+release run succeeding.
 
 > `common-check-and-register-release.yml` reads `github.event.workflow_run.*` but declares no
 > `workflow_run` trigger of its own. It is silently coupled to being called from a
@@ -281,18 +283,17 @@ check can only ever save a build that was going to fail, so it must never become
 valid release does not run. It is the exact opposite of the taggability check beside it, which
 fails closed.
 
-It is three files, and they fail in different ways — worth knowing, because the way this check
-breaks is by quietly doing nothing rather than by going red:
+These scripts work together. An inconclusive preflight allows the build to proceed.
 
 | File | Does |
 |---|---|
 | `central-preflight-step.sh` | Runs the listing under a **300s** ceiling, passing `-Pnexus=true` and the version properties so the set matches what the real upload sends, then hands the result over. |
 | `list-publications.init.gradle` | Produces the coordinates from Gradle's publication model — no compilation — in a task, `octopusListPublications`, so after every configuration callback of the build, including a publication it adds in its own `projectsEvaluated`; and filters them to the release version. Leaves out the publications named in `github-packages-publications`, which never reach Central, and names each one with its selector in the step's output; the filter is per publication, so a coordinate that a Central publication still uploads stays listed. The filter applies only when the routing step would accept the whole list: one entry it would reject — unparseable, an unknown project or publication, or a project without a `GitHubPackages` repository — switches it off for every entry, with a *Routing list not applied* warning. Ignoring just that entry would let the valid ones drop their publications, and the coordinates left over could all be on Central, so a typo would surface as "already published" instead of at `Validate publication routing`. |
-| `central-files-served.sh` | Finish mode only: requires repo1 to serve every file of every listed coordinate — the file set `portal-publish.sh` waits for, from `repo1-files.sh` — before the run tags anything. A missing file means re-dispatch later; a packaging with no known file set is a refusal that points at `recover-release.sh`. |
+| `central-files-served.sh` | Finish mode checks every expected file before tagging. For a 429, 5xx or connection failure it retries twice, waiting up to 30 seconds per retry. If a file is missing or Central remains unreachable, dispatch the release again later. For unknown packaging, inspect the files manually before using `recover-release.sh`. |
 | `repo1-files.sh` | Sourced by `portal-publish.sh` and `central-files-served.sh`: the files a coordinate must have on repo1 (pom; for a jar packaging also jar, sources and javadoc, for `atlassian-plugin`, `bundle` and `maven-plugin` jar and sources; the Gradle module when the pom announces one; an `.asc` each), read from the coordinate's pom. |
 | `list-routed-files.init.gradle` | Finish mode only: lists the files "Publish to GitHub Packages" would upload for each routed publication, with the repository URL, from the publish tasks the routing script selected, in a task of its own so that it reads them after every configuration callback of the build. Run with exactly that step's environment, so a build that shapes its routed publication on `OCTOPUS_GITHUB_PACKAGES_URL`, or signs it, is listed as it will be published. Compared with a real publish in `publication-routing-fixture.sh`. |
 | `github-packages-presence.sh` | Finish mode only: asks GitHub Packages, with the publish step's token, for every listed file of every routed publication. Publish when no file of any is there, skip when all files of all are, fail on anything else — a publish that died part-way leaves the first files. |
-| `central-preflight.sh` | HEADs each coordinate on repo1 within a **90s** budget for the sweep as a whole, and decides. |
+| `central-preflight.sh` | Checks each coordinate on repo1 with a HEAD request. All requests and retry delays share a **90 s** budget by default. Each request gets at most 20 s or the remaining budget, whichever is shorter. After HTTP 429 or 5xx, the script retries up to twice, after 5 s and 10 s, only if the delay leaves time for another request. It logs the HTTP code for inconclusive checks and does not retry dropped connections. |
 
 The listing is essentially the whole cost: on the canary the repo1 sweep measured **0.09s** and
 **0.07s** in two runs, against step totals of 9s and 13s (octopus-test runs 33390083635 and
@@ -448,11 +449,24 @@ complete means "not yet". A packaging that is not a plain token counts as unknow
 | `pom` | `.pom` |
 | `jar` (also when `<packaging>` is absent) | `.pom`, `.jar`, `-sources.jar`, `-javadoc.jar` |
 | `atlassian-plugin`, `bundle`, `maven-plugin` | `.pom`, `.jar`, `-sources.jar` (no javadoc: Central accepted `octopus-jira-api-plugin` 2.1.2 without one) |
-| anything else (`war`, `ear`, `aar`, unknown) | no known file set: the shortcut stays off for the deployment and the wait is for `PUBLISHED` |
+| anything else (`war`, `ear`, `aar`, unknown) | no known file set: the shortcut stays off for the deployment and the wait is for `PUBLISHED`; phase 6 checks that coordinate by its pom only (every other coordinate in full), with an *Only the pom checked on Maven Central* warning naming it |
 
 A pom that carries Gradle's `published-with-gradle-metadata` marker adds its `.module` file. The
 `.md5`/`.sha1` checksums, other classifier artifacts (for example `-tests.jar`, `-all.jar`) and the
 attached artifacts of pom-packaged GAVs are not awaited, and phase 6 does not check them either.
+
+Only a 404 means a file is missing. A 429, a 5xx or a transfer that did not complete is logged as
+"repo1 did not answer for <file> (HTTP <code>)" and still means "not yet" — never "not found", which
+sent the reader of octopus-base#273 after the wrong problem. Both phases respect a numeric `Retry-After` from repo1 up to 300 seconds or the
+phase deadline. Phase 5 continues polling the Portal during that pause. If the Portal reports
+PUBLISHED, phase 6 waits out the remaining pause before contacting repo1. A file once served is not asked
+about again, so a poll costs one request for the first file still awaited.
+
+**Phase 6** requires repo1 to serve every one of those files, also when the Portal reported
+`PUBLISHED` first and the phase-5 shortcut never ran; when the shortcut did run, it is not repeated.
+It is the last check before the tag, and with registration inside the release run (route A) the only
+one before the registration. It polls every 30 s up to `CENTRAL_DEADLINE`; giving up is
+`resumable`, and the error says whether files were missing or repo1 did not answer.
 
 When every file answers 200, `/status` is read once more: `FAILED` fails the run (deterministic),
 anything else counts the deployment as published, a transport error or a 401/403 on that read
@@ -500,7 +514,8 @@ Companion markers: `RELEASE_PUBLISH_DEPLOYMENT_ID`, `RELEASE_PUBLISH_COMPAT_KEY`
 `resumable` only — `RELEASE_PUBLISH_RESUME_DEPLOYMENT_ID`.
 
 > **A fully successful, irreversible publish can be reported as a failed run.** If artifacts reach
-> `PUBLISHED` but are not yet resolvable on repo1 within `CENTRAL_DEADLINE`, the run is classified
+> `PUBLISHED` but repo1 does not serve every file within `CENTRAL_DEADLINE` — or does not answer,
+> as when Central rate-limits the runner — the run is classified
 > `resumable` and goes red. The same is true when `PUBLISH_DEADLINE` expires while the deployment
 > is still `PUBLISHING` and repo1 does not yet serve every required file — Central may finish minutes
 > later, and the release is then published, untagged and unregistered.
@@ -578,11 +593,28 @@ that is not the newest cannot be prepended without breaking the ordering interna
 reads — see [ADR 0005](adr/0005-reconciliation-writes-the-release-log-directly.md).
 
 **Route A — immediate.** `register-release-immediately: true` runs registration inside the release
-run, right after the tag. Off by default.
+run, right after the tag. Off by default; it is the route to use. It needs no request to Central of
+its own: for a release published through the Portal, the publish confirms that Central serves every
+file before the tag (phase 6) — a release that does not publish to Central, such as a
+`release-artifact` one, registers with no Central check, as it has nothing there — and a
+Maven release whose Central plugin left no deployment id stops before the tag instead of skipping
+that check. Keep Maven logging enabled. Without a Portal deployment ID, the workflow requires
+both a standard Maven deploy goal and an upload confirmation. JVM diagnostics alone cannot
+confirm a deployment.
 
-**Route B — after the artifact appears.** `common-check-and-register-release.yml`, triggered by
-`workflow_run` on the completed release, polls Maven Central until the artifact is resolvable and
-then registers. This is the default route for most components.
+A failed registration request turns the release run, and the TeamCity build that waits
+on it, red. Registration is still an asynchronous dispatch: the run does not wait for the entry to
+be written.
+
+**Route B — after the artifact appears. Deprecated.** `common-check-and-register-release.yml`,
+triggered by `workflow_run` on the completed release, polls Maven Central until the artifact is
+resolvable and then registers. Most components still use it. It repeats a check the release run
+has already made, from a shared runner Central may be rate-limiting: octopus-components-registry-service
+3.3.3 was registered about 17 hours after it was published, its first two attempts having got
+nothing but 429s for 90 minutes each, logged as "Artifact not found" (octopus-base#273). It also
+registers the wrong version after a dry run (octopus-base#236). To move a component off it, set
+`register-release-immediately: true` in its `release.yml` and delete its `check-and-register.yml`,
+together with moving it to an octopus-base version that has this phase-6 check.
 
 > The poll is 45 attempts × 120 s ≈ **90 minutes** before it gives up, and the sleep runs even
 > after the final failed attempt. `artifact-pattern` is relative to a hardcoded base,

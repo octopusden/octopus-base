@@ -63,10 +63,21 @@ Two things about the calling job are easy to get wrong:
   workflow. Declaring `environment:` in the caller adds a second approval gate.
 - **`secrets: inherit` is required — on whichever caller registers.** `OCTOPUS_GITHUB_TOKEN`
   reaches the registration step only through it, and nothing at the contract level will tell you
-  if it is missing. With the defaults that caller is the `workflow_run` one below, so both need
-  it: this one for Sonatype and GPG, that one for the registration token.
+  if it is missing. With `register-release-immediately: true` that caller is this one, which also
+  needs it for Sonatype and GPG; a component still on the deprecated `workflow_run` caller below
+  needs it on both.
 
-Registration is a separate caller, triggered by the release workflow finishing:
+Register inside the release run: add `register-release-immediately: true` to the `with:` above,
+and pin an octopus-base version that has the phase-6 check (see the Release Pipeline guide). The
+release run then registers the version right after tagging it, once the Central Portal step has
+confirmed that Maven Central serves every file of it. With an older pin, such as the `@v2.7.1` in
+the example, that step waits only for each POM, so the version can be registered before its jar
+resolves.
+
+**Deprecated:** the older way is a separate caller, triggered by the release workflow finishing. It
+polls Maven Central again from a shared runner, so a rate limit there can leave a published release
+unregistered for hours (octopus-base#273). Do not add it to a new component, and delete it when you
+set `register-release-immediately: true`:
 
 ```yaml
 name: Check for artifact and register release
@@ -105,7 +116,6 @@ is described in [Octopus Release Pipeline](Octopus%20Release%20Pipeline.md).
 - [Release workflow (non-docker)](https://github.com/octopusden/octopus-external-systems-client/blob/main/.github/workflows/release.yml)
 - [Release workflow (with docker)](https://github.com/octopusden/octopus-employee-service/blob/main/.github/workflows/release.yml)
 - [Build workflow](https://github.com/octopusden/octopus-external-systems-client/blob/main/.github/workflows/build.yml)
-- [Registration workflow](https://github.com/octopusden/octopus-external-systems-client/blob/main/.github/workflows/check-and-register.yml)
 
 ## Reusable Quality and Security Gates (Gradle)
 

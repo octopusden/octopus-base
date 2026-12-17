@@ -17,7 +17,7 @@ command -v jq >/dev/null || { echo "jq is required"; exit 1; }
 
 pass=0; fail=0
 # Short deadlines/settling so the suite runs in seconds.
-common_env=(SEARCH_DEADLINE=3 VALIDATE_DEADLINE=60 PUBLISH_DEADLINE=6 CENTRAL_DEADLINE=6 SETTLE_SECONDS=1
+common_env=(SEARCH_DEADLINE=3 VALIDATE_DEADLINE=60 CENTRAL_POLL_SECONDS=1 SETTLE_SECONDS=1
             MAVEN_USERNAME=u MAVEN_PASSWORD=p)
 
 # run <name> <expected-rc> <must-match> [<must-not-match>]
@@ -31,7 +31,7 @@ run() {
   fi
   local out="$STATE_DIR/out.txt" rc ok=true
   PATH="$here:$PATH" env "${common_env[@]}" \
-    BUILD_VERSION="${VERSION:-2.5.0}" STAGING_PROFILE_ID="${SPI-org.octopusden}" \
+    PUBLISH_DEADLINE="${PUBLISH_DEADLINE:-6}" CENTRAL_DEADLINE="${TEST_CENTRAL_DEADLINE:-6}" BUILD_VERSION="${VERSION:-2.5.0}" STAGING_PROFILE_ID="${SPI-org.octopusden}" \
     PUBLISH_LOG="$RUNNER_TEMP/publish.log" \
     RESUME_DEPLOYMENT_ID="${RESUME_ID:-}" REQUIRE_COORDS="${REQ_COORDS:-}" RELEASE_FLOW="${FLOW:-}" PUBLISH_POLL_SECONDS="${POLL:-1}" \
     bash "$SCRIPT" >"$out" 2>&1
@@ -69,10 +69,48 @@ STATUS_STATES="VALIDATED VALIDATED VALIDATED VALIDATED VALIDATED" PUBLISH_CODES=
 STATUS_STATES="VALIDATED PUBLISHED" PUBLISH_CODES=204 REPO1_CODES="404" \
   run "stays resumable when Central never serves the artifact" 1 "RELEASE_PUBLISH_CLASS=resumable"
 
+echo "-- after PUBLISHED: every file, and a 429 is not 'not found' ------------------"
+# The Portal says PUBLISHED at once, so the phase-5 shortcut never runs and phase 6 alone decides.
+# Registration happens inside the release run, so this is the only check before it (#273).
+export STATUS_STATES="VALIDATED PUBLISHED" PUBLISH_CODES=204
+REPO1_MISSING_SUFFIX=plugin-2.5.0.jar run "a served pom with an unserved jar does not finish" 1 \
+  "did not serve org/octopusden/octopus/octopus-quality-plugin/2.5.0/octopus-quality-plugin-2.5.0.jar" "RELEASE_PUBLISH_CLASS=published"
+run "every file served: confirmed" 0 "OK   all 10 expected file"
+REPO1_CODES="429 200" run "a 429 is waited out and logged as no answer, not as missing" 0 \
+  "did not answer for .*\(HTTP 429\)" "not served|not found"
+REPO1_CODES="429 200" STUB_RETRY_AFTER=2 run "Retry-After in seconds is honoured" 0 "waiting 2s, as repo1's Retry-After asks"
+REPO1_CODES="429 200" STUB_RETRY_AFTER="Wed, 21 Oct 2026 07:28:00 GMT" run "a Retry-After date is ignored" 0 \
+  "RELEASE_PUBLISH_CLASS=published" "Retry-After asks"
+REPO1_CODES="429 200" STUB_RETRY_AFTER=100 RETRY_AFTER_CAP=1 run "a long Retry-After is capped" 0 "waiting 1s, as repo1's Retry-After asks"
+REPO1_CODES=429 run "nothing but 429: resumable, and says Central is rate-limiting" 1 \
+  "^RELEASE_PUBLISH_CLASS=resumable" "did not serve"
+REPO1_CODES=429 run "nothing but 429: names the rate limit in the error" 1 "rate-limiting this runner; the publish itself is fine"
+POM_PACKAGING=war run "a packaging with no known file set: its pom, as before, and a warning" 0 \
+  "Only the pom checked on Maven Central::.*packaging 'war'"
+STATUS_GAVS=app POM_PACKAGING=war REPO1_MISSING_SUFFIX=.pom.asc \
+  run "unknown packaging requires only the POM after PUBLISHED" 0 "Only the pom checked"
+STATUS_STATES="VALIDATED PUBLISHING PUBLISHED" REPO1_CODES="429 200" STUB_RETRY_AFTER=5 \
+  run "PUBLISHED preserves the outstanding repo1 pause" 0 "for repo1 Retry-After after PUBLISHED"
+# One unknown packaging must not lower the check for its siblings.
+STATUS_GAVS="octopus-quality-plugin app" POM_PACKAGING_BY="app=war" REPO1_MISSING_SUFFIX=octopus-quality-plugin-2.5.0.jar \
+  run "a war module does not excuse a jar sibling's missing jar" 1 "did not serve .*octopus-quality-plugin-2.5.0.jar" "RELEASE_PUBLISH_CLASS=published"
+STATUS_GAVS="octopus-quality-plugin app" POM_PACKAGING_BY="app=war" \
+  run "a war module next to a full jar module: confirmed, warning names only the war" 0 \
+  "Only the pom checked on Maven Central::org.octopusden.octopus:app:2.5.0 \(packaging 'war'\): no known"
+STATUS_GAVS="app" POM_PACKAGING_BY="app=war" REPO1_CODES="200 429" run "a 429 on the pom of an unknown packaging is no answer" 1 \
+  "did not answer for .*app-2.5.0.pom.* \(HTTP 429\)" "did not serve"
+REPO1_CODES="429 200" STUB_RETRY_AFTER=100 RETRY_AFTER_CAP=300 run "a Retry-After never runs past the deadline" 1 \
+  "cut to [0-9]+s: the deadline" "RELEASE_PUBLISH_CLASS=published"
+PUBLISH_DEADLINE=2 STUB_LATE_STATUS=1 STATUS_STATES="VALIDATED PUBLISHED" run "late Portal status is not success" 1 "did not reach PUBLISHED" "RELEASE_PUBLISH_CLASS=published"
+TEST_CENTRAL_DEADLINE=2 STUB_SLOW_REPO1=1 run "a late 200 cannot confirm publication" 1 "verification deadline reached" "RELEASE_PUBLISH_CLASS=published"
+unset STATUS_STATES PUBLISH_CODES
+
 echo "-- Portal lags repo1 while PUBLISHING -------------------------------------"
 # Central copies a version directory file by file, so the shortcut needs every required file.
 # Default stub deployment: one jar GAV and the Gradle plugin marker (pom).
 export STATUS_STATES="VALIDATED PUBLISHING" PUBLISH_CODES=204
+REPO1_CODES="429 200" STUB_RETRY_AFTER=30 STATUS_STATES="VALIDATED PUBLISHING PUBLISHING FAILED" PUBLISH_DEADLINE=20 \
+  run "a repo1 pause leaves Portal polling active" 1 "waiting for repo1 Retry-After while polling the Portal" "confirmed via repo1"
 OK_RE="confirmed via repo1 while Portal still said PUBLISHING"
 NO_RE="confirmed via repo1|RELEASE_PUBLISH_CLASS=published"
 TIMEOUT_RE="did not reach PUBLISHED"

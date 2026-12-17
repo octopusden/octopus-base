@@ -523,9 +523,15 @@ jobs:
           # needs the deployment id the plugin prints - without it an upload that never publishes is
           # indistinguishable from a finished release.
           set -u
+          for arg in $RELEASE_MVN_PARAMETERS; do
+            case "$arg" in
+              -q|--quiet) echo "::error::Quiet Maven output hides the Portal deployment id. Remove $arg before deploying."; exit 1 ;;
+            esac
+          done
           mvn --batch-mode deploy -P gpg ${{ inputs.release-mvn-parameters }} 2>&1 \
             | tee "${RUNNER_TEMP}/maven-deploy.log"
         env:
+          RELEASE_MVN_PARAMETERS: ${{ inputs.release-mvn-parameters }}
           MAVEN_USERNAME: ${{ secrets.OSSRH_USERNAME }}
           MAVEN_PASSWORD: ${{ secrets.OSSRH_TOKEN }}
           GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
@@ -545,15 +551,41 @@ jobs:
       # A repository that publishes somewhere other than the Portal prints no deployment id, and this
       # step then does nothing. A release-artifact release deploys nothing, so the step is skipped,
       # the id stays empty and finish-publication below is skipped with it.
+      #
+      # But when central-publishing-maven-plugin ran, this IS a release to Central, and a missing id
+      # would skip finish-publication: the release would be tagged and registered without anything
+      # having confirmed that Central serves it. Registration inside the release run depends on that
+      # confirmation (octopus-base#273), so that case stops here, before the tag.
       - name: Read the Portal deployment id
         id: portal-deployment
         if: ${{ !inputs.dry-run && inputs.release-artifact == '' }}
         shell: bash
         run: |
           set -u
-          id="$(grep -oE 'deploymentId: [0-9a-f-]+' "${RUNNER_TEMP}/maven-deploy.log" | tail -1 | awk '{print $2}' || true)"
+          log="${RUNNER_TEMP}/maven-deploy.log"
+          if ! grep -q '[^[:space:]]' "$log"; then
+            echo "::error title=Missing Maven deploy log::Cannot determine where Maven published this version. Check the deployment before retrying. No tag or registration was created."
+            exit 1
+          fi
+          # Strip ANSI colours before matching the goal and deployment id.
+          sed -E $'s/\x1b\\[[0-9;]*m//g' "$log" > "$log.plain"
+          log="$log.plain"
+          id="$(grep -oE 'deploymentId: [0-9a-f-]+' "${log}" | tail -1 | awk '{print $2}' || true)"
+          # The goal line Maven prints for the plugin: "--- central-publishing:0.12.0:publish (...)"
+          # from Maven 3.9, "--- central-publishing-maven-plugin:..." before it.
+          if [ -z "${id}" ] && grep -qE -- 'central-publishing(-maven-plugin)?:[^: ]+:publish|injected-central-publishing' "${log}"; then
+            echo "::error title=No Portal deployment id::central-publishing-maven-plugin ran, but the deploy log has no 'deploymentId:' line, so nothing can confirm that Maven Central serves this release. It is not tagged or registered. Do not re-run this job: it uploads the version again. Find this version's deployment in the Central Portal (Deployments). If there is none, nothing was uploaded and the release can be dispatched again. If there is one, publish it there if it is not yet PUBLISHED, then finish the release with .github/scripts/recover-release.sh from an octopus-base checkout (Release Pipeline, 'Recovering a published, unrecorded release')."
+            exit 1
+          fi
           if [ -z "${id}" ]; then
-            echo "No Central Portal deployment id in the deploy log; this publication is not Portal-bound."
+            # A quiet Maven invocation can leave only JVM diagnostics in a nonempty log.
+            # Require positive evidence of a standard deploy and an actual transfer.
+            if ! grep -Eq -- '--- (maven-deploy-plugin|deploy):[^: ]+:deploy([[:space:]]|$)' "$log" ||
+               ! grep -Eq 'Uploaded to [^ ]+: [^ ]+' "$log"; then
+              echo "::error title=Unconfirmed Maven deployment::No Portal deployment id or confirmed standard Maven upload. Check the deployment before retrying. No tag or registration was created."
+              exit 1
+            fi
+            echo "Confirmed Maven deploy upload; this publication is not Portal-bound."
           else
             echo "Portal deployment: ${id}"
           fi

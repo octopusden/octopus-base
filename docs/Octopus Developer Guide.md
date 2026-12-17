@@ -283,7 +283,8 @@ When some modules are consumed and some are not (a service plus its client libra
 the `PublishToMavenRepository` tasks, not on the `publish` lifecycle task.
 
 If the module you stop publishing is the one `check-and-register.yml` polls, re-point that
-workflow's `artifact-pattern` at a module that is still published.
+workflow's `artifact-pattern` at a module that is still published — or better, delete that
+deprecated workflow and set `register-release-immediately: true` in `release.yml`.
 
 ### The publication guard
 

@@ -6,8 +6,8 @@
 # deployment `closed`, so nothing reaches Maven Central). This script replaces it:
 # after Gradle has uploaded + closed the staging repository, it maps that repo to
 # its Portal deployment, waits for VALIDATED, publishes explicitly, waits for
-# PUBLISHED (or for repo1 to serve every file of the deployment), and finally verifies the
-# artifacts are resolvable on Maven Central.
+# PUBLISHED (or for repo1 to serve every file of the deployment), and finally verifies that Maven
+# Central serves every file of the deployment.
 #
 # Inputs (env):
 #   MAVEN_USERNAME, MAVEN_PASSWORD  Portal/OSSRH token pair (required)
@@ -43,10 +43,11 @@ TMP="${RUNNER_TEMP:-/tmp}"
 
 HOST="https://ossrh-staging-api.central.sonatype.com"
 PORTAL="https://central.sonatype.com/api/v1/publisher"
+# shellcheck disable=SC2034  # read by repo1-files.sh
 REPO1="https://repo1.maven.org/maven2"
 # Bearer must be base64 of "user:token" with no trailing newline and no line wrap.
 AUTH="Authorization: Bearer $(printf '%s' "${MAVEN_USERNAME}:${MAVEN_PASSWORD}" | base64 | tr -d '\n')"
-NET=(-sS --connect-timeout 15 --max-time 120)
+NET=(-sS --connect-timeout 15)
 
 # Deadlines (seconds) — overridable for the canary.
 #
@@ -77,6 +78,11 @@ SEARCH_DEADLINE="${SEARCH_DEADLINE:-600}"
 VALIDATE_DEADLINE="${VALIDATE_DEADLINE:-1800}"
 PUBLISH_DEADLINE="${PUBLISH_DEADLINE:-2700}"
 CENTRAL_DEADLINE="${CENTRAL_DEADLINE:-1800}"
+# Interval between repo1 checks once PUBLISHED; overridable for the tests.
+CENTRAL_POLL_SECONDS="${CENTRAL_POLL_SECONDS:-30}"
+# The longest Retry-After from repo1 that is honoured as given; a longer one is cut to this.
+# Overridable for the tests only.
+RETRY_AFTER_CAP="${RETRY_AFTER_CAP:-300}"
 # Settling window before re-reading state after an inconclusive publish response.
 SETTLE_SECONDS="${SETTLE_SECONDS:-45}"
 
@@ -131,7 +137,7 @@ esac
 # Response headers land in <OUTFILE>.headers (needed for Retry-After).
 http() {
   local method="$1" url="$2" out="$3" code
-  code=$(curl "${NET[@]}" -o "$out" -D "${out}.headers" -w '%{http_code}' -X "$method" -H "$AUTH" -H 'Accept: application/json' "$url" 2>/dev/null)
+  code=$(curl "${NET[@]}" --max-time "${4:-120}" -o "$out" -D "${out}.headers" -w '%{http_code}' -X "$method" -H "$AUTH" -H 'Accept: application/json' "$url" 2>/dev/null)
   if [ -z "$code" ]; then echo "000"; else echo "$code"; fi
 }
 
@@ -345,10 +351,38 @@ fi
 # The file check itself is shared with the finish path of a re-dispatched release.
 # shellcheck source=/dev/null
 . "$(dirname "${BASH_SOURCE[0]}")/repo1-files.sh"
+# Seconds until the next repo1 check: the given interval, or the Retry-After repo1 sent with a
+# refusal when that is longer (capped) — asking a rate-limited host sooner only extends the limit.
+# Never past the current wait's $deadline, so a Retry-After does not stretch the deadlines, which
+# already strain the outer budget (see the deadline comment at the top).
+repo1_pause() { # interval
+  local s="$1" left
+  if [ -n "$REPO1_UNANSWERED" ] && [ -n "$REPO1_RETRY_AFTER" ] && [ "$REPO1_RETRY_AFTER" -gt "$s" ]; then
+    s="$REPO1_RETRY_AFTER"; [ "$s" -le "$RETRY_AFTER_CAP" ] || s="$RETRY_AFTER_CAP"
+    echo "  waiting ${s}s, as repo1's Retry-After asks" >&2
+  fi
+  left=$(( deadline - $(now) ))
+  [ "$left" -ge 0 ] || left=0
+  if [ "$s" -gt "$left" ]; then s="$left"; echo "  (cut to ${s}s: the deadline)" >&2; fi
+  echo "$s"
+}
+repo1_resume=0
 deadline=$(( $(now) + PUBLISH_DEADLINE ))
-while :; do
-  code=$(http POST "$PORTAL/status?id=$DID" "$STATUS_JSON")
+publication_time_left() {
+  left=$(( deadline - $(now) ))
+  if (( left <= 0 )); then
+    fail_resumable "Deployment $DID did not reach PUBLISHED within ${PUBLISH_DEADLINE}s (last state=${state:-unknown})."
+  fi
+}
+publication_status() {
+  publication_time_left
+  code=$(http POST "$PORTAL/status?id=$DID" "$STATUS_JSON" "$(( left < 120 ? left : 120 ))")
+  publication_time_left
   state=$(poll_state)
+}
+
+while :; do
+  publication_status
   echo "POST /status?id=$DID -> HTTP $code state=${state:-?}"
   case "$code" in
     401|403) fail_deterministic "POST /status -> HTTP $code while waiting for PUBLISHED (credentials/permissions)." ;;
@@ -364,11 +398,12 @@ while :; do
   esac
   # Portal can say PUBLISHING long after repo1 serves everything (octopus-base#250). Runs while
   # /status is unreachable too (state unknown). A repo1 error or a missing file means "not yet".
-  if repo1_serves_all; then
+  if [ "$(now)" -lt "$repo1_resume" ]; then
+    echo "  waiting for repo1 Retry-After while polling the Portal"
+  elif repo1_serves_all "$deadline"; then
     lag_state="${state:-unknown}"
     # Tie the shortcut to this deployment: a deployment that has failed meanwhile is not released.
-    code=$(http POST "$PORTAL/status?id=$DID" "$STATUS_JSON")
-    state=$(poll_state)
+    publication_status
     echo "POST /status?id=$DID (re-check) -> HTTP $code state=${state:-?}"
     if [ "$state" = "FAILED" ]; then
       echo "::group::Deployment errors"; dump_errors; echo "::endgroup::"
@@ -376,46 +411,65 @@ while :; do
     fi
     echo "Deployment $DID is confirmed via repo1 while Portal still said $lag_state: all ${REPO1_CHECKED} expected file(s) are served there."
     break
+  elif [ -n "$REPO1_UNANSWERED" ]; then
+    echo "  repo1 did not answer for $REPO1_UNANSWERED; that says nothing about the file."
+    if [ -n "$REPO1_RETRY_AFTER" ]; then
+      pause=$(repo1_pause 0)
+      repo1_resume=$(( $(now) + 10#$pause ))
+    fi
   fi
-  if [ "$(now)" -ge "$deadline" ]; then
-    fail_resumable "Deployment $DID did not reach PUBLISHED within ${PUBLISH_DEADLINE}s (last state=${state:-unknown})."
-  fi
-  sleep "$PUBLISH_POLL_SECONDS"
+  publication_time_left
+  sleep "$(( left < PUBLISH_POLL_SECONDS ? left : PUBLISH_POLL_SECONDS ))"
 done
 
 # ---------------------------------------------------------------------------
-# 6. Verify the artifacts are actually resolvable on Maven Central
+# 6. Verify Maven Central serves every file of the deployment
 #    (a green publish alone is not "done" — consumers resolve from repo1)
 # ---------------------------------------------------------------------------
-echo "::group::Verifying artifacts on Maven Central"
+# Every file, not only the poms: Central copies a version directory file by file, and this is
+# the last check before the tag and the registration. Registration inside the release run relies
+# on it — there is no second check after the release any more (octopus-base#273, #236).
+#
+# Skipped when phase 5 already confirmed every file through repo1. A coordinate whose packaging has
+# no known file set is checked by its pom alone — what this phase checked before, so a release that
+# worked does not start failing — while every other coordinate is still checked in full; the
+# warning names the ones checked by pom only.
+echo "::group::Verifying the files on Maven Central"
 deadline=$(( $(now) + CENTRAL_DEADLINE ))
-pending=("${MAVEN_COORDS[@]}")
-while [ "${#pending[@]}" -gt 0 ]; do
-  still=()
-  for c in "${pending[@]}"; do
-    grp="${c%%:*}"; rest="${c#*:}"; art="${rest%%:*}"; ver="${rest##*:}"
-    # See central-preflight.sh: the escaped form survives only on bash 4.3+, which the
-    # runner has — this one is version-independent, so the scenario suite exercises the
-    # same URL locally as CI does.
-    url="$REPO1/${grp//.//}/$art/$ver/$art-$ver.pom"
-    code=$(curl "${NET[@]}" -o /dev/null -w '%{http_code}' "$url" 2>/dev/null)
-    if [ "$code" = "200" ]; then
-      echo "  OK   $c"
-    else
-      echo "  wait $c (HTTP ${code:-?})"
-      still+=("$c")
-    fi
-  done
-  pending=("${still[@]:-}")
-  # `still` may contain a single empty element after expansion of an empty array.
-  [ "${#pending[@]}" -eq 1 ] && [ -z "${pending[0]}" ] && pending=()
-  [ "${#pending[@]}" -eq 0 ] && break
-  if [ "$(now)" -ge "$deadline" ]; then
-    echo "::endgroup::"
-    fail_resumable "Published, but ${#pending[@]} artifact(s) were not resolvable on Maven Central within ${CENTRAL_DEADLINE}s: ${pending[*]}."
+if [ "$REPO1_CHECKED" -gt 0 ]; then
+  echo "  every expected file was already confirmed on repo1 above"
+else
+  # shellcheck disable=SC2034  # read by repo1-files.sh
+  REPO1_POM_FOR_UNKNOWN=1
+  # PUBLISHED can arrive while repo1 is still rate-limiting this runner.
+  remaining=$(( repo1_resume - $(now) ))
+  if (( remaining > 0 )); then
+    if (( remaining > CENTRAL_DEADLINE )); then remaining=$CENTRAL_DEADLINE; fi
+    echo "  waiting ${remaining}s for repo1 Retry-After after PUBLISHED"
+    sleep "$remaining"
   fi
-  sleep 30
-done
+  while :; do
+    if [ "$(now)" -lt "$deadline" ] && repo1_serves_all "$deadline"; then
+      echo "  OK   all ${REPO1_CHECKED} expected file(s)"
+      break
+    elif [ -n "$REPO1_UNANSWERED" ]; then
+      echo "  wait: repo1 did not answer for $REPO1_UNANSWERED"
+    else
+      echo "  wait: $REPO1_MISSING is not served yet"
+    fi
+    if [ "$(now)" -ge "$deadline" ]; then
+      echo "::endgroup::"
+      if [ -n "$REPO1_UNANSWERED" ]; then
+        fail_resumable "Published, but Maven Central did not answer for ${REPO1_UNANSWERED} until the ${CENTRAL_DEADLINE}s limit, so whether it serves every file of ${BUILD_VERSION} is unknown. If that is HTTP 429, Central is rate-limiting this runner; the publish itself is fine."
+      fi
+      fail_resumable "Published, but Maven Central did not serve ${REPO1_MISSING} of ${BUILD_VERSION} within ${CENTRAL_DEADLINE}s."
+    fi
+    sleep "$(repo1_pause "$CENTRAL_POLL_SECONDS")"
+  done
+  if [ -n "$REPO1_POM_ONLY" ]; then
+    echo "::warning title=Only the pom checked on Maven Central::${REPO1_POM_ONLY}: no known set of files, so only the pom is checked on Maven Central, not its other files. Every other coordinate of ${BUILD_VERSION} was checked in full."
+  fi
+fi
 echo "::endgroup::"
 
 echo "RELEASE_PUBLISH_CLASS=published"
