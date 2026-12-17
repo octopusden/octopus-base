@@ -866,7 +866,12 @@ a publish that died part-way leaves the first files, and failing rather than gue
 not answer or the publication is only partly there — then creates the tag at `commit-hash` and the
 release, and the run ends green so registration follows as usual. The routed publications are built from source by that run, from the same commit, not taken from the run that died.
 
-**The run trusts `commit-hash`.** Nothing compares it with the commit the earlier run built; it is the commit the dispatch names for that version, and the tag goes there. A re-dispatch of the same version with another commit would tag, release and register code that was never published to Central.
+**Gradle checks the original commit.** Published POMs record the checked-out SHA in `scm/tag`.
+Finish mode compares every Central POM before continuing. For older POMs verify the original
+build and use `recover-release.sh`. A resume skips the Docker push and checks the exact set
+of deployment coordinates before Portal publication. It can verify the commit only after
+Central serves the POMs. A mismatch stops GitHub Packages, tagging and registration.
+Always use the original deployment ID, version and commit.
 
 **The order in `octopus-release-log` is checked once, not held.** The newer-tag condition is read
 when the preflight runs; registration comes later, asynchronously (`check-and-register` on the

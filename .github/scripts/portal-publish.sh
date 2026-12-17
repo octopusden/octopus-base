@@ -17,6 +17,7 @@
 #                                   check is skipped — matches "blank = auto-lookup")
 #   PUBLISH_LOG                     Gradle publish log, to read the compat repo key
 #   RESUME_DEPLOYMENT_ID            optional: skip the search, use this deployment
+#   EXPECTED_COORDS_FILE            required on Gradle resume, one group:artifact per line
 #   REQUIRE_COORDS                  optional: "group:artifact ..." that must be present
 #   RELEASE_FLOW                    optional: "maven" or "gradle" (default); picks the
 #                                   recovery instruction in a resumable failure
@@ -281,6 +282,18 @@ for c in "${MAVEN_COORDS[@]}"; do
 done
 [ -n "$STAGING_PROFILE_ID" ] || echo "::warning::No staging-profile-id configured — namespace check skipped (the version was still verified)."
 
+
+# A Gradle resume may name a valid deployment of a different component in the
+# same namespace. Require set equality before the irreversible Portal POST.
+if [[ -n "$RESUME_DEPLOYMENT_ID" && "$RELEASE_FLOW" == gradle ]]; then
+  [[ -s "${EXPECTED_COORDS_FILE:-}" ]] || fail_deterministic "Missing expected publication coordinates."
+  jq -e '.purls | type == "array" and length > 0 and all(.[]; type == "string" and
+      test("^pkg:maven/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+@[A-Za-z0-9._+-]+([?#].*)?$"))' "$STATUS_JSON" >/dev/null \
+    || fail_deterministic "Malformed publication in deployment $DID. Refusing to resume."
+  expected=$(LC_ALL=C sort -u "$EXPECTED_COORDS_FILE") || fail_deterministic "Cannot read expected coordinates."
+  actual=$(printf '%s\n' "${MAVEN_COORDS[@]%:*}" | LC_ALL=C sort -u) || fail_deterministic "Cannot list deployment."
+  [[ "$actual" == "$expected" ]] || fail_deterministic "Wrong deployment $DID. Expected [$expected], found [$actual]."
+fi
 
 for want in $REQUIRE_COORDS; do
   found=false

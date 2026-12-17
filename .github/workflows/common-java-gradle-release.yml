@@ -272,7 +272,6 @@ jobs:
         id: built-commit
         env:
           RESUME_DEPLOYMENT_ID: ${{ inputs.resume-deployment-id }}
-          COMMIT_HASH: ${{ inputs.commit-hash }}
           DRY_RUN: ${{ inputs.dry-run }}
         run: |
           # Assign first: `echo "sha=$(git rev-parse HEAD)"` succeeds even when rev-parse
@@ -280,6 +279,7 @@ jobs:
           set -euo pipefail
           sha="$(git rev-parse HEAD)"
           echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+          echo "OCTOPUS_BUILT_SHA=$sha" >> "$GITHUB_ENV"
           # A workflow command ends at a newline and delimits on `::`, so an id carrying either
           # would truncate or split the annotation. The id is a Portal UUID in practice; this
           # keeps a hand-typed one from rewriting the message around it.
@@ -295,20 +295,8 @@ jobs:
             echo "::notice title=Built commit (dry run — nothing published)::${sha}"
             { echo "### Built commit (dry run)"; echo ""; echo "\`${sha}\` — nothing was published by this run."; } >> "$GITHUB_STEP_SUMMARY"
           elif [ -n "${RESUME_DEPLOYMENT_ID}" ]; then
-            # A resume publishes artifacts an EARLIER run built, so whether this sha is that
-            # run's commit depends on how this job checked out. With commit-hash the checkout is
-            # pinned to it, and a resume passes the same value, so the sha IS the built commit —
-            # saying otherwise would send the operator to discard a correct answer. The hybrid
-            # flow always has it: the guard above refuses hybrid without it. The public flow has
-            # no such input and re-resolves the branch, where the sha is right only if the branch
-            # has not moved since.
-            if [ -n "${COMMIT_HASH}" ]; then
-              echo "::notice title=Built commit (resumed deployment)::${sha} — the checkout is pinned by commit-hash, which a resume passes unchanged, so this is the commit the earlier run built. Resumed Portal deployment ${resume_id_safe}."
-              { echo "### Built commit"; echo ""; echo "\`${sha}\` — pinned by \`commit-hash\`, on a resume of deployment \`${resume_id_safe}\`."; } >> "$GITHUB_STEP_SUMMARY"
-            else
-              echo "::notice title=Built commit may belong to an earlier run::This run resumed Portal deployment ${resume_id_safe} and re-resolved the branch to ${sha}. If the branch moved since the earlier run, that is NOT the published commit — take that run's own Built commit entry and attest it."
-              { echo "### Built commit"; echo ""; echo "Re-resolved on a resume of deployment \`${resume_id_safe}\`: \`${sha}\` is the built commit only if the branch has not moved."; } >> "$GITHUB_STEP_SUMMARY"
-            fi
+            echo "::notice title=Resume candidate::$sha must match the published POMs of deployment $resume_id_safe."
+            echo "Resume candidate $sha for deployment $resume_id_safe. Verify the original run before recovery." >> "$GITHUB_STEP_SUMMARY"
           else
             echo "::notice title=Built commit::${sha}"
             { echo "### Built commit"; echo ""; echo "\`${sha}\`"; } >> "$GITHUB_STEP_SUMMARY"
@@ -616,6 +604,27 @@ jobs:
           COORDS_FILE: ${{ runner.temp }}/publication-coords.txt
         run: bash .octopus-base-helper/.github/scripts/central-files-served.sh
 
+      - name: Verify the original commit before finishing
+        if: ${{ steps.preflight.outputs.mode == 'finish' }}
+        env:
+          BUILT_SHA: ${{ steps.built-commit.outputs.sha }}
+        run: python3 .octopus-base-helper/.github/scripts/verify-release-commit.py "$RUNNER_TEMP/publication-coords.txt" "$BUILD_VERSION" "$BUILT_SHA"
+
+      - name: List expected Central publications for resume
+        if: ${{ inputs.resume-deployment-id != '' }}
+        env:
+          PUBLISH_CENTRAL: ${{ inputs.publish-to-nexus }}
+          OCTOPUS_GITHUB_PACKAGES_PUBLICATIONS: ${{ inputs.github-packages-publications }}
+        run: |
+          set -euo pipefail
+          [[ "$PUBLISH_CENTRAL" == true ]] || { echo "A resume requires publishing to Central." >&2; exit 1; }
+          export OCTOPUS_COORDS_FILE="$RUNNER_TEMP/publication-coords.txt" OCTOPUS_RELEASE_VERSION="$BUILD_VERSION"
+          rm -f "$OCTOPUS_COORDS_FILE"
+          ./gradlew octopusListPublications -q -Pnexus=true -PbuildVersion="$BUILD_VERSION" -Pversion="$BUILD_VERSION" \
+            -Dorg.gradle.configureondemand=false -Dorg.gradle.configuration-cache=false \
+            --init-script .octopus-base-helper/.github/scripts/list-publications.init.gradle
+          test -s "$OCTOPUS_COORDS_FILE"
+
       # Derives the routing from the input, so no build script names publish tasks — a misspelled
       # name there disabled nothing silently. Written unconditionally; a blank input is a no-op.
       #
@@ -783,12 +792,12 @@ jobs:
 
       # gradle build
       - name: Gradle build
-        if: inputs.docker-image == '' && steps.preflight.outputs.mode != 'finish'
+        if: inputs.docker-image == '' && steps.preflight.outputs.mode != 'finish' && inputs.resume-deployment-id == ''
         # shellcheck disable=SC2086 # SKIP_TESTS intentionally word-splits into `-x <task>` pairs
         run: ./gradlew build $SKIP_TESTS -PbuildVersion="$BUILD_VERSION" -Pversion="$BUILD_VERSION" --info -s
 
       - name: Gradle build docker image
-        if: inputs.docker-image && steps.preflight.outputs.mode != 'finish'
+        if: inputs.docker-image && steps.preflight.outputs.mode != 'finish' && inputs.resume-deployment-id == ''
         env:
           DOCKER_IMAGE: ${{ inputs.docker-image }}
         # shellcheck disable=SC2086 # SKIP_TESTS intentionally word-splits into `-x <task>` pairs
@@ -796,7 +805,7 @@ jobs:
 
       # push to docker
       - name: Log in to Docker Registry
-        if: inputs.docker-image && !inputs.dry-run && steps.preflight.outputs.mode != 'finish'
+        if: inputs.docker-image && !inputs.dry-run && steps.preflight.outputs.mode != 'finish' && inputs.resume-deployment-id == ''
         uses: docker/login-action@v2
         with:
           registry: ghcr.io
@@ -804,7 +813,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Push to docker registry
-        if: inputs.docker-image && !inputs.dry-run && steps.preflight.outputs.mode != 'finish'
+        if: inputs.docker-image && !inputs.dry-run && steps.preflight.outputs.mode != 'finish' && inputs.resume-deployment-id == ''
         env:
           DOCKER_IMAGE: ${{ inputs.docker-image }}
         run: docker push "ghcr.io/octopusden/$DOCKER_IMAGE:$BUILD_VERSION"
@@ -934,7 +943,7 @@ jobs:
         run: |
           set -o pipefail
           . .octopus-base-helper/.github/scripts/export-signing-env.sh
-          ./gradlew -Pnexus=true -Dorg.gradle.internal.publish.checksums.insecure=true -PstagingProfileId="$STAGING_PROFILE_ID" --init-script "$RUNNER_TEMP/staging-profile.init.gradle" --init-script "$RUNNER_TEMP/publication-routing.init.gradle" publishToSonatype closeSonatypeStagingRepository -PbuildVersion="$BUILD_VERSION" -Pversion="$BUILD_VERSION" --info -s 2>&1 | tee "$RUNNER_TEMP/publish.log"
+          ./gradlew -Pnexus=true -Dorg.gradle.internal.publish.checksums.insecure=true -PstagingProfileId="$STAGING_PROFILE_ID" --init-script "$RUNNER_TEMP/staging-profile.init.gradle" --init-script "$RUNNER_TEMP/publication-routing.init.gradle" --init-script .octopus-base-helper/.github/scripts/release-commit.init.gradle publishToSonatype closeSonatypeStagingRepository -PbuildVersion="$BUILD_VERSION" -Pversion="$BUILD_VERSION" --info -s 2>&1 | tee "$RUNNER_TEMP/publish.log"
         env:
           STAGING_PROFILE_ID: ${{ inputs.staging-profile-id }}
           OCTOPUS_GITHUB_PACKAGES_PUBLICATIONS: ${{ inputs.github-packages-publications }}
@@ -959,6 +968,17 @@ jobs:
           PUBLISH_LOG: ${{ runner.temp }}/publish.log
           RESUME_DEPLOYMENT_ID: ${{ inputs.resume-deployment-id }}
           RELEASE_FLOW: gradle
+          EXPECTED_COORDS_FILE: ${{ runner.temp }}/publication-coords.txt
+
+      - name: Verify the published commit after Portal resume
+        if: ${{ !inputs.dry-run && inputs.resume-deployment-id != '' }}
+        env:
+          BUILT_SHA: ${{ steps.built-commit.outputs.sha }}
+        run: |
+          python3 .octopus-base-helper/.github/scripts/verify-release-commit.py "$RUNNER_TEMP/publication-coords.txt" "$BUILD_VERSION" "$BUILT_SHA"
+          echo "::notice title=Built commit (verified resume)::$BUILT_SHA"
+          echo "Verified published commit $BUILT_SHA." >> "$GITHUB_STEP_SUMMARY"
+
 
       # Finish mode only. The earlier run may or may not have reached the publish below, and a
       # GitHub Packages version cannot be published twice, so ask first — about every file, since a
@@ -1016,6 +1036,7 @@ jobs:
           set -euo pipefail
           . .octopus-base-helper/.github/scripts/export-signing-env.sh
           ./gradlew publishSelectedPublicationsToGitHubPackages \
+            --init-script .octopus-base-helper/.github/scripts/release-commit.init.gradle \
             --init-script "$RUNNER_TEMP/publication-routing.init.gradle" \
             -PbuildVersion="$BUILD_VERSION" -Pversion="$BUILD_VERSION" --info -s
 
