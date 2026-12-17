@@ -35,11 +35,26 @@ jobs:
 
       - name: Restore maven
         id: maven
+        if: runner.environment == 'github-hosted'
+        continue-on-error: true
         uses: actions/cache/restore@v4
         with:
-          path: ~/.m2/repository
-          key: ${{ runner.os }}-${{ runner.arch }}-maven-build-v1-${{ hashFiles('**/pom.xml', '**/.mvn/**') }}
-          restore-keys: ${{ runner.os }}-${{ runner.arch }}-maven-build-v1-
+          path: ${{ runner.temp }}/maven-build-downloads
+          key: ${{ runner.os }}-${{ runner.arch }}-maven-build-v2-${{ hashFiles('**/pom.xml', '**/.mvn/**') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-maven-build-v2-
+
+      # Never merge restored provenance markers into an existing local repository.
+      - name: Seed Maven from filtered build downloads
+        if: steps.maven.outputs.cache-matched-key != ''
+        run: |
+          cache="$RUNNER_TEMP/maven-build-downloads"
+          if [[ -d "$cache" && ! -L "$cache" && ! -L ~/.m2/repository && ! -L ~/.m2 ]]; then
+            if mkdir -p ~/.m2 && python3 -c 'import os, sys; os.rename(*sys.argv[1:])' "$cache" ~/.m2/repository 2>/dev/null; then
+              echo "Restored Maven build downloads"
+            else
+              echo "::warning::Keeping the existing Maven repository."
+            fi
+          fi
 
       # The runner image's Maven changes under the same label (#246), so Maven comes from here.
       # Every copy of this step is identical; see .github/scripts/test/maven-install-scenarios.sh.
@@ -257,9 +272,43 @@ jobs:
           path: ${{ runner.temp }}/maven-3.10.0/maven.tar.gz
           key: ${{ steps.maven-dist.outputs.cache-primary-key }}
 
+      # Filter after package, so neither the helper nor a local install enters the build.
+      - name: Resolve Maven cache helper
+        id: cache-helper
+        if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.maven.outputs.cache-hit != 'true' && steps.maven.outputs.cache-primary-key != ''
+        env:
+          HELPER_SHA: ${{ job.workflow_sha }}
+        run: |
+          if [[ "$HELPER_SHA" =~ ^[0-9a-f]{40}$ && ! -e "$RUNNER_TEMP/maven-build-downloads" ]]; then
+            echo "sha=$HELPER_SHA" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Fetch Maven cache helper
+        if: steps.cache-helper.outputs.sha != ''
+        id: fetch-cache-helper
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          repository: octopusden/octopus-base
+          ref: ${{ steps.cache-helper.outputs.sha }}
+          path: .octopus-base-maven-cache
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - name: Stage remote Maven downloads
+        if: steps.cache-helper.outputs.sha != '' && steps.fetch-cache-helper.outcome == 'success'
+        id: stage-downloads
+        continue-on-error: true
+        run: |
+          python3 .octopus-base-maven-cache/.github/scripts/filter-maven-cache.py ~/.m2/repository "$RUNNER_TEMP/maven-build-downloads" --central-only
+          if [[ -n "$(ls -A "$RUNNER_TEMP/maven-build-downloads")" ]]; then
+            echo "populated=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Save maven
-        if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.maven.outputs.cache-hit != 'true'
+        if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.maven.outputs.cache-hit != 'true' && steps.maven.outputs.cache-primary-key != '' && steps.stage-downloads.outcome == 'success' && steps.stage-downloads.outputs.populated == 'true'
+        continue-on-error: true
         uses: actions/cache/save@v4
         with:
-          path: ~/.m2/repository
+          path: ${{ runner.temp }}/maven-build-downloads
           key: ${{ steps.maven.outputs.cache-primary-key }}

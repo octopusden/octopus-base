@@ -4,6 +4,10 @@ name: Maven Release
 on:
   workflow_call:
     inputs:
+      trust-build-cache:
+        description: 'Allow real releases of the triggering default-branch commit to reuse exact Maven cache hits. This trusts build code and plugins. The central repository ID does not authenticate cached files.'
+        type: boolean
+        default: false
       flow-type:
         required: true
         type: string # one of { public, hybrid }
@@ -370,7 +374,7 @@ jobs:
           server-id: ossrh
           server-username: MAVEN_USERNAME
           server-password: MAVEN_PASSWORD
-          gpg-private-key: ${{ secrets.GPG_PRIVATE_KEY }} # gpg private key to import
+          gpg-private-key: ${{ !inputs.dry-run && secrets.GPG_PRIVATE_KEY || '' }}
           gpg-passphrase: GPG_PASSPHRASE # env variable for gpg signing in deploy
 
       # The runner image's Maven changes under the same label (#246), so Maven comes from here.
@@ -488,6 +492,31 @@ jobs:
         with:
           path: ${{ runner.temp }}/maven-3.10.0/maven.tar.gz
           key: ${{ steps.maven-dist.outputs.cache-primary-key }}
+
+      # Consume only the filtered build cache. Other refs can run dry checks,
+      # but a real release off the default branch starts with a cold repository.
+      - name: Restore maven
+        id: maven
+        if: runner.environment == 'github-hosted' && (inputs.dry-run || (inputs.trust-build-cache && steps.built-commit.outputs.sha == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)))
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/maven-build-downloads
+          key: ${{ runner.os }}-${{ runner.arch }}-maven-build-v2-${{ hashFiles('**/pom.xml', '**/.mvn/**') }}
+          restore-keys: ${{ inputs.dry-run && format('{0}-{1}-maven-build-v2-', runner.os, runner.arch) || '' }}
+
+      # Never merge restored provenance markers into an existing local repository.
+      - name: Seed Maven from filtered build downloads
+        if: steps.maven.outputs.cache-hit == 'true' || (inputs.dry-run && steps.maven.outputs.cache-matched-key != '')
+        run: |
+          cache="$RUNNER_TEMP/maven-build-downloads"
+          if [[ -d "$cache" && ! -L "$cache" && ! -L ~/.m2/repository && ! -L ~/.m2 ]]; then
+            if mkdir -p ~/.m2 && python3 -c 'import os, sys; os.rename(*sys.argv[1:])' "$cache" ~/.m2/repository 2>/dev/null; then
+              echo "Restored Maven build downloads"
+            else
+              echo "::warning::Keeping the existing Maven repository."
+            fi
+          fi
 
       - name: Set new version for maven
         run: mvn --batch-mode org.codehaus.mojo:versions-maven-plugin:2.13.0:set -DnewVersion=${{ env.BUILD_VERSION }}
