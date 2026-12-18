@@ -29,10 +29,15 @@ run() {
   if [ "${NO_LOG:-}" != "1" ]; then
     printf "Created staging repository '%s' at https://x/content/\n" "${LOG_REPO:-org.octopusden--abc}" > "$RUNNER_TEMP/publish.log"
   fi
+  if [[ -n "${RESUME_ID:-}" && -z "${EXPECTED_COORDS_FILE+x}" ]]; then
+    printf '%s\n' org.octopusden.octopus:octopus-quality-plugin \
+      org.octopusden.octopus-quality:org.octopusden.octopus-quality.gradle.plugin > "$RUNNER_TEMP/expected"
+  fi
   local out="$STATE_DIR/out.txt" rc ok=true
   PATH="$here:$PATH" env "${common_env[@]}" \
     PUBLISH_DEADLINE="${PUBLISH_DEADLINE:-6}" CENTRAL_DEADLINE="${TEST_CENTRAL_DEADLINE:-6}" BUILD_VERSION="${VERSION:-2.5.0}" STAGING_PROFILE_ID="${SPI-org.octopusden}" \
     PUBLISH_LOG="$RUNNER_TEMP/publish.log" \
+    EXPECTED_COORDS_FILE="${EXPECTED_COORDS_FILE-$RUNNER_TEMP/expected}" \
     RESUME_DEPLOYMENT_ID="${RESUME_ID:-}" REQUIRE_COORDS="${REQ_COORDS:-}" RELEASE_FLOW="${FLOW:-}" PUBLISH_POLL_SECONDS="${POLL:-1}" \
     bash "$SCRIPT" >"$out" 2>&1
   rc=$?
@@ -47,6 +52,13 @@ run() {
 echo "-- happy path and guards -------------------------------------------------"
 STATUS_STATES="VALIDATING VALIDATED PUBLISHED" PUBLISH_CODES=204 REPO1_CODES=200 \
   run "publishes and verifies on Central" 0 "RELEASE_PUBLISH_CLASS=published" "Deterministic|Resumable"
+sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+REPO1_VERIFY_SHA="$sha" TEST_POM_SHA="$sha" STATUS_STATES="VALIDATED PUBLISHED" REPO1_CODES=200 \
+  run "fresh publication verifies the deployed POMs" 0 "RELEASE_PUBLISH_CLASS=published"
+REPO1_VERIFY_SHA="$sha" TEST_POM_SHA="$sha" TEST_MARKER_SHA=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb STATUS_STATES="VALIDATED PUBLISHED" REPO1_CODES=200 \
+  run "fresh publication rejects a different second SHA" 1 "does not confirm the original commit" "RELEASE_PUBLISH_CLASS=published"
+REPO1_VERIFY_SHA="$sha" RESUME_ID=abc STATUS_STATES="VALIDATED PUBLISHED" REPO1_CODES=200 \
+  run "resume rejects a missing published SHA" 1 "does not confirm the original commit" "RELEASE_PUBLISH_CLASS=published"
 STATUS_STATES="VALIDATED" STATUS_VERSION=9.9.9 \
   run "refuses a deployment of another version" 1 "refusing to publish" "POST .*/publisher/deployment"
 STATUS_STATES="VALIDATED" STATUS_GROUP=com.evil \
@@ -138,6 +150,21 @@ done
 # Gradle writes this marker into the pom of a module that also has a .module file.
 POM_STYLE=gradle REPO1_MISSING_SUFFIX=.module run "Gradle marker in the pom: .module is awaited" 1 "$TIMEOUT_RE" "$NO_RE"
 REPO1_MISSING_SUFFIX=.module run "without the marker .module is not awaited" 0 "$OK_RE"
+
+# Resume must reject both missing and unexpected coordinates before Portal publish.
+EXPECTED_COORDS_FILE='' RESUME_ID=dep-42 STATUS_STATES=VALIDATED \
+  run "resume needs the expected artifact set" 1 "Missing expected publication" "RELEASE_PUBLISH_CLASS=published"
+expected=$(mktemp)
+echo 'org.octopusden.octopus:one' > "$expected"
+EXPECTED_COORDS_FILE="$expected" RESUME_ID=dep-42 STATUS_GAVS="one extra" \
+  run "resume rejects an extra module" 1 "Wrong deployment" "RELEASE_PUBLISH_CLASS=published"
+EXPECTED_COORDS_FILE="$expected" RESUME_ID=dep-42 STATUS_GAVS=other \
+  run "resume rejects another component" 1 "Wrong deployment" "RELEASE_PUBLISH_CLASS=published"
+EXPECTED_COORDS_FILE="$expected" RESUME_ID=dep-42 STATUS_GAVS=one STATUS_STATES="VALIDATED PUBLISHED" \
+  run "resume matches the publication set" 0 "RELEASE_PUBLISH_CLASS=published"
+EXPECTED_COORDS_FILE="$expected" RESUME_ID=dep-42 STATUS_GAVS="one /" STATUS_STATES=VALIDATED \
+  run "resume refuses malformed extra purl" 1 "Malformed publication" "RELEASE_PUBLISH_CLASS=published"
+rm -f "$expected"
 
 # The GAV set of octopus-jira-api-plugin 2.1.2 (octopus-base#250): a pom module, two jar modules
 # with javadoc, and an atlassian-plugin module that Central accepted without a javadoc jar.
