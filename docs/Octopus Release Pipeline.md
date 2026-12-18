@@ -733,6 +733,20 @@ and `timeout-minutes: 10` bounds it in any case. `common-java-maven-build.yml` a
 to a newer Maven. Every job in these workflows runs on `ubuntu-24.04`; `common-java-maven-sonar.yml`
 takes a `runs-on` input to override it, the other two have none.
 
+**Maven dependency cache.** Successful default-branch builds on GitHub-hosted runners save
+downloads marked as coming only from `central`. The filtered cache has a new key and
+does not reuse the previous unfiltered repository. Local installs, mixed origins and snapshot
+versions are excluded. A mirror using another repository ID may leave less to reuse.
+Empty sets are never saved. The build and release workflows restore into an empty repository
+before Maven reads the project. A cache miss or unavailable cache leaves Maven to resolve
+dependencies normally. A custom local repository may bypass this optimisation.
+
+Dry runs skip signing key import and can use an older filtered cache after a POM change. Real releases skip dependency
+restoration by default. Set `trust-build-cache: true` only if you trust the default-branch build,
+its plugins and other cache writers. A repository ID does not authenticate file contents.
+Real releases require an exact key and the triggering commit on the default branch.
+Releases never write the dependency cache. Distribution caching is independent.
+
 **The GPG secrets are optional** when a repository publishes only to GitHub Packages. An unset
 GitHub secret still arrives as an empty `env:` entry, and consumers commonly decide
 `signing.isRequired` by asking whether the variable *exists* — so the release exports the
