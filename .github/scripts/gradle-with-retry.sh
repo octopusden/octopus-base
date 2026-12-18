@@ -44,6 +44,14 @@ attempt=1
 extra_args=()
 
 while :; do
+  if [ "$attempt" -eq 2 ]; then
+    mirror=false
+    if [ "${OCTOPUS_CENTRAL_MIRROR:-}" = true ]; then
+      mirror=true
+      set -- env OCTOPUS_CENTRAL_MIRROR=false "$@"
+    fi
+    echo "DOWNLOAD_RETRY_CONTEXT tool=gradle initial_mirror=$mirror"
+  fi
   # The `+` expansion keeps an empty array from tripping `set -u` on bash < 4.4.
   "$@" ${extra_args[@]+"${extra_args[@]}"} 2>&1 | tee "$log"
   rc=${PIPESTATUS[0]}

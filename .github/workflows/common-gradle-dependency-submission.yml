@@ -12,6 +12,11 @@ on:
         required: false
         type: boolean
         default: false
+      resolve-from-central-mirror:
+        description: 'Try the Google mirror of Maven Central for exact public groups approved per scope in .github/central-mirror-groups.txt. Scopes without entries stay unchanged. Off by default. Releases never use the mirror.'
+        required: false
+        type: boolean
+        default: false
     secrets:
       OCTOPUS_SHARED_PACKAGES_READ_TOKEN:
         description: 'Classic PAT with read:packages only, for resolving from octopusden/octopus-maven-packages. A repository secret, since octopusden is a user account with no organization secrets. Read only when resolve-from-shared-packages is set.'
@@ -46,6 +51,32 @@ jobs:
         with:
           distribution: temurin
           java-version: ${{ inputs.java-version }}
+      # A reusable workflow runs against the caller's checkout, so this repo's scripts are fetched.
+      - name: Resolve helper ref
+        if: ${{ inputs.resolve-from-central-mirror }}
+        id: helper-ref
+        env:
+          HELPER_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${HELPER_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error title=Cannot pin the Gradle helper::job.workflow_sha resolved to '${HELPER_SHA}', which is not a full commit SHA." >&2
+            exit 1
+          fi
+          echo "sha=${HELPER_SHA}" >> "$GITHUB_OUTPUT"
+      - name: Fetch Gradle helper
+        if: ${{ inputs.resolve-from-central-mirror }}
+        uses: actions/checkout@v4
+        with:
+          repository: octopusden/octopus-base
+          ref: ${{ steps.helper-ref.outputs.sha }}
+          path: .octopus-base-gradle
+          sparse-checkout: .github/scripts
+      # Off unless the caller sets resolve-from-central-mirror; see central-mirror-gradle.sh.
+      - name: Resolve from the Maven Central mirror
+        if: ${{ inputs.resolve-from-central-mirror }}
+        shell: bash
+        run: bash .octopus-base-gradle/.github/scripts/central-mirror-gradle.sh
       - name: Resolve and submit dependency graph
         uses: gradle/actions/dependency-submission@v5
         with:

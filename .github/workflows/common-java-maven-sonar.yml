@@ -82,6 +82,11 @@ on:
         required: false
         type: boolean
         default: false
+      resolve-from-central-mirror:
+        description: 'Resolve plugins and dependencies from Google''s mirror of Maven Central (maven-central.storage-download.googleapis.com) before Maven Central itself, which rate-limits GitHub-hosted runners with HTTP 429. Central and every other repository stay behind it, so a file the mirror lacks still comes from Central. Over HTTPS, with no credentials. A trial switch, off by default: off, nothing changes. Releases never use the mirror.'
+        required: false
+        type: boolean
+        default: false
     secrets:
       SONAR_TOKEN:
         required: false
@@ -306,6 +311,12 @@ jobs:
               python3 .octopus-base-sonar/.github/scripts/filter-maven-cache.py "$RUNNER_TEMP/legacy-maven" "$RUNNER_TEMP/sonar-maven-repository"
             fi
           fi
+
+      # Off unless the caller sets resolve-from-central-mirror; see central-mirror-maven.sh.
+      - name: Resolve from the Maven Central mirror
+        if: ${{ inputs.resolve-from-central-mirror }}
+        shell: bash
+        run: bash .octopus-base-sonar/.github/scripts/central-mirror-maven.sh
 
       - name: Find latest release tag
         id: latest-tag

@@ -62,6 +62,11 @@ on:
         required: false
         type: boolean
         default: false
+      resolve-from-central-mirror:
+        description: 'Try the Google mirror of Maven Central for exact public groups approved per scope in .github/central-mirror-groups.txt. Scopes without entries stay unchanged. Off by default. Releases never use the mirror.'
+        required: false
+        type: boolean
+        default: false
     secrets:
       OCTOPUS_SHARED_PACKAGES_READ_TOKEN:
         description: 'Classic PAT with read:packages only, for resolving from octopusden/octopus-maven-packages. A repository secret, since octopusden is a user account with no organization secrets. Read only when resolve-from-shared-packages is set.'
@@ -129,6 +134,11 @@ jobs:
           ref: ${{ steps.helper-ref.outputs.sha }}
           path: .octopus-base-gradle
           sparse-checkout: .github/scripts
+      # Off unless the caller sets resolve-from-central-mirror; see central-mirror-gradle.sh.
+      - name: Resolve from the Maven Central mirror
+        if: ${{ inputs.resolve-from-central-mirror }}
+        shell: bash
+        run: bash .octopus-base-gradle/.github/scripts/central-mirror-gradle.sh
       - name: Run static checks
         shell: bash
         env:
@@ -190,6 +200,11 @@ jobs:
           ref: ${{ steps.helper-ref.outputs.sha }}
           path: .octopus-base-gradle
           sparse-checkout: .github/scripts
+      # Off unless the caller sets resolve-from-central-mirror; see central-mirror-gradle.sh.
+      - name: Resolve from the Maven Central mirror
+        if: ${{ inputs.resolve-from-central-mirror }}
+        shell: bash
+        run: bash .octopus-base-gradle/.github/scripts/central-mirror-gradle.sh
       - name: Run tests and coverage verification
         shell: bash
         env:

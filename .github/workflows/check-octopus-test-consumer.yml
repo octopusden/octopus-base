@@ -84,6 +84,14 @@ jobs:
         shell: bash
         run: bash .github/scripts/test/central-checksum-fixture.sh
 
+      # Where resolve-from-central-mirror puts the mirror in each repository list of a real build,
+      # on the same Gradle versions as the checksum check: before Central and the Plugin Portal,
+      # behind private sources, the portal kept for an empty pluginManagement, and nothing at all
+      # with the switch off. Repository lists only; nothing is resolved.
+      - name: Central mirror against a real build
+        shell: bash
+        run: bash .github/scripts/test/central-mirror-fixture.sh
+
       # Executes the absent-secret case rather than grepping for variable names: an unset GitHub
       # secret still creates its env entry, empty, and consumers read it with containsKey.
       - name: Signing environment
@@ -246,6 +254,12 @@ jobs:
       - name: Maven install scenarios
         shell: bash
         run: bash .github/scripts/test/maven-install-scenarios.sh
+      # resolve-from-central-mirror: off by default and gated in every resolving job of the build-side
+      # workflows, absent from releases and Central checks, the Gradle init script installed where
+      # CodeQL's autobuild reads it, and the Maven mirror an extra repository rather than a <mirror>.
+      - name: Central mirror scenarios
+        shell: bash
+        run: bash .github/scripts/test/central-mirror-scenarios.sh
       # The step that runs after the artifacts are immutable, where every wrong answer is
       # permanent: a tag that outlived its release, a draft left by an interrupted attempt, a
       # lookup that failed for a reason other than 404. None of these were reachable from a test

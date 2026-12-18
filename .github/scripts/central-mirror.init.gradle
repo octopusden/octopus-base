@@ -1,0 +1,137 @@
+// Resolves from Google's mirror of Maven Central before Maven Central itself, for builds whose
+// workflow sets resolve-from-central-mirror. Central rate-limits GitHub-hosted runners with
+// HTTP 429; the mirror is a second source the build reaches first.
+//
+// Installed into the Gradle user home's init.d by central-mirror-gradle.sh, so every Gradle
+// build in the job picks it up, including the one CodeQL's autobuild starts out of our reach.
+// It does nothing unless OCTOPUS_CENTRAL_MIRROR=true: the installer sets that in the job's
+// environment, so a file left behind on a reused self-hosted runner stays inert in later jobs,
+// releases among them.
+//
+// What it does, in each explicitly approved repository list a build declares (settings plugins and buildscript,
+// pluginManagement, dependencyResolutionManagement, each project's buildscript and
+// repositories):
+//   - the mirror goes immediately BEFORE the first upstream repository: Maven Central, or the
+//     Gradle Plugin Portal, which answers any file it does not host itself with a redirect to
+//     Central. Repositories ahead of it (mavenLocal, GitHub Packages, ...) keep their place, so
+//     nothing public moves in front of a private source;
+//   - nothing is removed: Central, the Plugin Portal and every other repository stay, after the
+//     mirror, so a module the mirror does not have (404) is still found on Central;
+//   - a list with no upstream repository gets nothing;
+//   - an empty pluginManagement list means "the Plugin Portal" to Gradle. Adding a repository
+//     would end that default, so the portal is added explicitly behind the mirror, and both are
+//     taken out again the moment the build declares a list of its own.
+// The mirror holds releases only, gets no credentials and is reached over HTTPS only.
+
+if (System.getenv('OCTOPUS_CENTRAL_MIRROR') != 'true') {
+    return
+}
+
+final String MIRROR_NAME = 'OctopusCentralMirror'
+final String MIRROR_URL = 'https://maven-central.storage-download.googleapis.com/maven2/'
+final List<String> UPSTREAM = [
+    'https://repo.maven.apache.org/maven2',
+    'https://repo1.maven.org/maven2',
+    'https://plugins.gradle.org/m2',
+]
+
+def isUpstream = { repo ->
+    if (!(repo instanceof MavenArtifactRepository) || repo.name == MIRROR_NAME || repo.url == null) {
+        return false
+    }
+    String url = repo.url.toString().replaceAll('/+$', '')
+    return UPSTREAM.contains(url)
+}
+
+// Gradle does not expose upstream content predicates. Only mirror public groups
+// explicitly approved by this build for this exact repository scope.
+def approved = [:].withDefault { new LinkedHashSet<String>() }
+def newMirror = { RepositoryHandler repos, Set groups ->
+    def mirror = repos.maven { r ->
+        r.name = MIRROR_NAME
+        r.url = MIRROR_URL
+        r.content { filter -> groups.each { group -> filter.includeGroup(group) } }
+        r.mavenContent { it.releasesOnly() }
+    }
+    repos.remove(mirror)
+    return mirror
+}
+
+// Puts the mirror in front of the first upstream repository the list has or will get.
+def guard = { RepositoryHandler repos, String scope, Set groups ->
+    if (!groups) return
+    boolean busy = false
+    def place = { repo ->
+        if (busy || repos.findByName(MIRROR_NAME) != null || !isUpstream(repo)) {
+            return
+        }
+        busy = true
+        try {
+            def mirror = newMirror(repos, groups)
+            repos.add(repos.indexOf(repo), mirror)
+        } finally {
+            busy = false
+        }
+        logger.lifecycle("Central mirror: ${MIRROR_URL} before ${repo.name} in ${scope}")
+    }
+    new ArrayList(repos).each(place)
+    repos.whenObjectAdded(place)
+}
+
+// The pluginManagement list: empty means the Plugin Portal, until the build declares its own.
+def guardPlugins = { RepositoryHandler repos, String scope, Set groups ->
+    if (!groups) return
+    if (!repos.isEmpty()) {
+        guard(repos, scope, groups)
+        return
+    }
+    def mirror = newMirror(repos, groups)
+    repos.add(mirror)
+    def portal = repos.gradlePluginPortal()
+    boolean busy = false
+    boolean standIn = true
+    repos.whenObjectAdded { repo ->
+        if (!standIn || busy || repo.is(mirror) || repo.is(portal)) {
+            return
+        }
+        standIn = false
+        busy = true
+        try {
+            repos.remove(mirror)
+            repos.remove(portal)
+        } finally {
+            busy = false
+        }
+        guard(repos, scope, groups)
+    }
+    gradle.settingsEvaluated {
+        if (standIn) {
+            logger.lifecycle("Central mirror: ${MIRROR_URL} before ${portal.name} in ${scope}")
+        }
+    }
+}
+
+gradle.beforeSettings { settings ->
+    def policy = new File(settings.settingsDir, '.github/central-mirror-groups.txt')
+    if (policy.isFile()) {
+        policy.eachLine('UTF-8') { line ->
+            def fields = line.trim().tokenize()
+            if (fields.size() == 2 && fields[1] ==~ /[A-Za-z0-9_.-]+/) {
+                approved[fields[0]].add(fields[1])
+            }
+        }
+    }
+    String build = settings.rootDir.name
+    guard(settings.buildscript.repositories, "settings buildscript of ${build}", approved['settings-buildscript'])
+    guardPlugins(settings.pluginManagement.repositories, "pluginManagement of ${build}", approved['plugins'])
+    // dependencyResolutionManagement exists from Gradle 6.8.
+    if (settings.metaClass.respondsTo(settings, 'getDependencyResolutionManagement')) {
+        guard(settings.dependencyResolutionManagement.repositories,
+            "dependencyResolutionManagement of ${build}", approved['settings'])
+    }
+}
+
+gradle.beforeProject { project ->
+    guard(project.buildscript.repositories, "buildscript of ${project.path} in ${project.rootDir.name}", approved['buildscript' + project.path])
+    guard(project.repositories, "repositories of ${project.path} in ${project.rootDir.name}", approved['project' + project.path])
+}

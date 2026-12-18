@@ -45,6 +45,15 @@ with tempfile.TemporaryDirectory(prefix="workflow-lint-") as directory:
     workflows.mkdir(parents=True)
     for name in ("common-workflow-lint.yml", "common-gradle-dependency-submission.yml"):
         shutil.copyfile(Path(".github/workflows") / name, workflows / name)
+    # actionlint 1.7.12 does not model job.workflow_sha. Only the copied
+    # dependency workflow needs a stand-in for this runner-provided value.
+    # Keep the consumer lint command strict, including for all other expressions.
+    dependency = workflows / "common-gradle-dependency-submission.yml"
+    helper = 'HELPER_SHA: ${{ job.workflow_sha }}'
+    source = dependency.read_text()
+    if source.count(helper) != 1:
+        raise AssertionError("Expected one workflow-pinned dependency helper")
+    dependency.write_text(source.replace(helper, "HELPER_SHA: " + "a" * 40))
     fixture = workflows / "fixture.yml"
     fixture.write_text(valid_workflow)
     (workflows / "consumer-lint.yml").write_text("""\
