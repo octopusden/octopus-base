@@ -1,4 +1,4 @@
-// Finish mode only: which files would "Publish to GitHub Packages" upload, and where?
+// Which files would "Publish to GitHub Packages" upload, and where?
 //
 // Applied AFTER the publication routing init script, as `gradlew octopusListRoutedFiles`, with
 // exactly the publish step's environment: OCTOPUS_GITHUB_PACKAGES_URL (a build may shape its routed

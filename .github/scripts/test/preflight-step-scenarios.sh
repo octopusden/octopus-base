@@ -199,8 +199,12 @@ for st in "Gradle build" "Gradle build docker image" "Log in to Docker Registry"
   check_if "$st" "steps\.preflight\.outputs\.mode != 'finish'" "finish mode skips: $st"
 done
 check_if "Check Central serves every file before finishing" "steps\.preflight\.outputs\.mode == 'finish'" "the Central file check runs in finish mode"
-check_if "Check GitHub Packages before finishing" "steps\.preflight\.outputs\.mode == 'finish'" "the presence check runs only in finish mode"
-check_if "Publish to GitHub Packages" "mode != 'finish' \|\| steps\.ghp-presence\.outputs\.missing == 'true'" "finish mode publishes to GitHub Packages only what is missing"
+check_if "Check GitHub Packages before finishing" "steps\.preflight\.outputs\.mode == 'finish'" "the presence check runs in finish mode"
+check_if "Publish to GitHub Packages" "mode != 'finish'\) \|\| steps\.ghp-presence\.outputs\.missing == 'true'" "finish mode publishes to GitHub Packages only what is missing"
+check_if "Check GitHub Packages before finishing" "!inputs.dry-run .* !inputs.publish-to-nexus" "check Packages-only releases before publishing"
+check_if "Diagnose GitHub Packages failure" "failure\\(\\) && steps.publish-packages.outcome == 'failure'" "diagnose only failed Packages uploads"
+check_if "Check GitHub Packages after verified Portal resume" "inputs.resume-deployment-id != ''" "inspect Packages on Portal resume"
+check_if "Publish to GitHub Packages" "inputs.resume-deployment-id == ''.*resumed-packages.outputs.missing == 'true'" "resume publishes only absent packages"
 # Order matters as much as the conditions: a presence check placed after the publish leaves its
 # output empty when the publish is evaluated, so the routed publications would be skipped in a
 # green run. The preflight has to come before both for the same reason.
@@ -232,6 +236,8 @@ for var in OCTOPUS_GITHUB_PACKAGES_PUBLICATIONS OCTOPUS_GITHUB_PACKAGES_URL GITH
     echo "PASS  the routed listing gets the publish step's $var"; pass=$((pass+1)); else
     echo "FAIL  the routed listing gets the publish step's $var"; fail=$((fail+1)); fi
 done
+grep -q 'scripts/check-packages.sh' "${TMPDIR:-/tmp}/ghp-check.$$" || exit 1
+cat "$here/../check-packages.sh" >> "${TMPDIR:-/tmp}/ghp-check.$$"
 for want in 'export-signing-env.sh' 'publication-routing.init.gradle' 'list-routed-files.init.gradle' 'gradlew octopusListRoutedFiles'; do
   if grep -qF -- "$want" "${TMPDIR:-/tmp}/ghp-check.$$"; then echo "PASS  the routed listing uses $want"; pass=$((pass+1)); else
     echo "FAIL  the routed listing uses $want"; fail=$((fail+1)); fi

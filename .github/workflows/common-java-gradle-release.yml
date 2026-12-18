@@ -791,13 +791,37 @@ jobs:
             -PbuildVersion="$BUILD_VERSION" -Pversion="$BUILD_VERSION" -s
 
       # gradle build
+      # Finish mode and Packages-only releases. The earlier run may or may not have reached the publish below, and a
+      # GitHub Packages version cannot be published twice, so ask first — about every file, since a
+      # publish that died part-way leaves the first ones. The list comes from Gradle with exactly
+      # the publish step's environment (the credentials and routing inputs match, which
+      # preflight-step-scenarios.sh pins): a build may shape its routed publication on
+      # OCTOPUS_GITHUB_PACKAGES_URL, signing adds the .asc files, and the routing script has already
+      # pointed the repository at a shared registry. Fails closed (see the script).
+      # Covered by github-packages-presence-scenarios.sh and publication-routing-fixture.sh.
+      - name: Check GitHub Packages before finishing
+        id: ghp-presence
+        if: ${{ inputs.github-packages-publications != '' && !inputs.dry-run && (steps.preflight.outputs.mode == 'finish' || !inputs.publish-to-nexus) }}
+        env: &packages-check
+          RESUME_ID: ${{ inputs.resume-deployment-id }}
+          HAS_CENTRAL: ${{ inputs.publish-to-nexus }}
+          RELEASE_FLOW: ${{ inputs.flow-type }}
+          ROUTED_FILE: ${{ runner.temp }}/routed-publications.txt
+          OCTOPUS_GITHUB_PACKAGES_PUBLICATIONS: ${{ inputs.github-packages-publications }}
+          OCTOPUS_GITHUB_PACKAGES_URL: ${{ inputs.github-packages-repository != '' && format('https://maven.pkg.github.com/{0}', inputs.github-packages-repository) || '' }}
+          GITHUB_PACKAGES_USERNAME: ${{ github.repository_owner }}
+          GITHUB_PACKAGES_TOKEN: ${{ inputs.github-packages-repository != '' && secrets.OCTOPUS_SHARED_PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
+          SIGNING_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          SIGNING_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: bash .octopus-base-helper/.github/scripts/check-packages.sh
+
       - name: Gradle build
-        if: inputs.docker-image == '' && steps.preflight.outputs.mode != 'finish' && inputs.resume-deployment-id == ''
+        if: inputs.docker-image == '' && steps.preflight.outputs.mode != 'finish' && inputs.resume-deployment-id == '' && steps.ghp-presence.outputs.missing != 'false'
         # shellcheck disable=SC2086 # SKIP_TESTS intentionally word-splits into `-x <task>` pairs
         run: ./gradlew build $SKIP_TESTS -PbuildVersion="$BUILD_VERSION" -Pversion="$BUILD_VERSION" --info -s
 
       - name: Gradle build docker image
-        if: inputs.docker-image && steps.preflight.outputs.mode != 'finish' && inputs.resume-deployment-id == ''
+        if: inputs.docker-image && steps.preflight.outputs.mode != 'finish' && inputs.resume-deployment-id == '' && steps.ghp-presence.outputs.missing != 'false'
         env:
           DOCKER_IMAGE: ${{ inputs.docker-image }}
         # shellcheck disable=SC2086 # SKIP_TESTS intentionally word-splits into `-x <task>` pairs
@@ -805,7 +829,7 @@ jobs:
 
       # push to docker
       - name: Log in to Docker Registry
-        if: inputs.docker-image && !inputs.dry-run && steps.preflight.outputs.mode != 'finish' && inputs.resume-deployment-id == ''
+        if: inputs.docker-image && !inputs.dry-run && steps.preflight.outputs.mode != 'finish' && inputs.resume-deployment-id == '' && steps.ghp-presence.outputs.missing != 'false'
         uses: docker/login-action@v2
         with:
           registry: ghcr.io
@@ -813,7 +837,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Push to docker registry
-        if: inputs.docker-image && !inputs.dry-run && steps.preflight.outputs.mode != 'finish' && inputs.resume-deployment-id == ''
+        if: inputs.docker-image && !inputs.dry-run && steps.preflight.outputs.mode != 'finish' && inputs.resume-deployment-id == '' && steps.ghp-presence.outputs.missing != 'false'
         env:
           DOCKER_IMAGE: ${{ inputs.docker-image }}
         run: docker push "ghcr.io/octopusden/$DOCKER_IMAGE:$BUILD_VERSION"
@@ -980,37 +1004,11 @@ jobs:
           echo "Verified published commit $BUILT_SHA." >> "$GITHUB_STEP_SUMMARY"
 
 
-      # Finish mode only. The earlier run may or may not have reached the publish below, and a
-      # GitHub Packages version cannot be published twice, so ask first — about every file, since a
-      # publish that died part-way leaves the first ones. The list comes from Gradle with exactly
-      # the publish step's environment (every env line below but ROUTED_FILE is that step's, which
-      # preflight-step-scenarios.sh pins): a build may shape its routed publication on
-      # OCTOPUS_GITHUB_PACKAGES_URL, signing adds the .asc files, and the routing script has already
-      # pointed the repository at a shared registry. Fails closed (see the script).
-      # Covered by github-packages-presence-scenarios.sh and publication-routing-fixture.sh.
-      - name: Check GitHub Packages before finishing
-        id: ghp-presence
-        if: ${{ inputs.github-packages-publications != '' && steps.preflight.outputs.mode == 'finish' }}
-        env:
-          ROUTED_FILE: ${{ runner.temp }}/routed-publications.txt
-          OCTOPUS_GITHUB_PACKAGES_PUBLICATIONS: ${{ inputs.github-packages-publications }}
-          OCTOPUS_GITHUB_PACKAGES_URL: ${{ inputs.github-packages-repository != '' && format('https://maven.pkg.github.com/{0}', inputs.github-packages-repository) || '' }}
-          GITHUB_PACKAGES_USERNAME: ${{ github.repository_owner }}
-          GITHUB_PACKAGES_TOKEN: ${{ inputs.github-packages-repository != '' && secrets.OCTOPUS_SHARED_PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
-          SIGNING_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
-          SIGNING_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
-        run: |
-          set -uo pipefail
-          . .octopus-base-helper/.github/scripts/export-signing-env.sh
-          rm -f "$ROUTED_FILE"
-          # A listing that fails leaves no file, and the check below refuses to guess.
-          OCTOPUS_ROUTED_FILE="$ROUTED_FILE" ./gradlew octopusListRoutedFiles -q \
-            --init-script "$RUNNER_TEMP/publication-routing.init.gradle" \
-            --init-script .octopus-base-helper/.github/scripts/list-routed-files.init.gradle \
-            -Dorg.gradle.configureondemand=false -Dorg.gradle.configuration-cache=false \
-            -PbuildVersion="$BUILD_VERSION" -Pversion="$BUILD_VERSION" ||
-            echo "::warning title=Routed publications not listed::Gradle could not list the routed publications' files."
-          bash .octopus-base-helper/.github/scripts/github-packages-presence.sh
+      - name: Check GitHub Packages after verified Portal resume
+        id: resumed-packages
+        if: ${{ !inputs.dry-run && inputs.publish-to-nexus && inputs.resume-deployment-id != '' && inputs.github-packages-publications != '' }}
+        env: *packages-check
+        run: bash .octopus-base-helper/.github/scripts/check-packages.sh
 
       # After Central, which fails in far more ways: most failures then happen before anything is
       # written here, leaving nothing to clean up. A package version can be deleted; a Central one
@@ -1021,7 +1019,8 @@ jobs:
       # release if a shared registry was named without its token, so the fallback below cannot
       # quietly send one that would be refused.
       - name: Publish to GitHub Packages
-        if: ${{ !inputs.dry-run && inputs.github-packages-publications != '' && (steps.preflight.outputs.mode != 'finish' || steps.ghp-presence.outputs.missing == 'true') }}
+        id: publish-packages
+        if: ${{ !inputs.dry-run && inputs.github-packages-publications != '' && ((inputs.publish-to-nexus && inputs.resume-deployment-id == '' && steps.preflight.outputs.mode != 'finish') || steps.ghp-presence.outputs.missing == 'true' || steps.resumed-packages.outputs.missing == 'true') }}
         env:
           OCTOPUS_GITHUB_PACKAGES_PUBLICATIONS: ${{ inputs.github-packages-publications }}
           OCTOPUS_GITHUB_PACKAGES_URL: ${{ inputs.github-packages-repository != '' && format('https://maven.pkg.github.com/{0}', inputs.github-packages-repository) || '' }}
@@ -1039,6 +1038,13 @@ jobs:
             --init-script .octopus-base-helper/.github/scripts/release-commit.init.gradle \
             --init-script "$RUNNER_TEMP/publication-routing.init.gradle" \
             -PbuildVersion="$BUILD_VERSION" -Pversion="$BUILD_VERSION" --info -s
+
+      - name: Diagnose GitHub Packages failure
+        if: ${{ failure() && steps.publish-packages.outcome == 'failure' }}
+        continue-on-error: true
+        timeout-minutes: 5
+        env: *packages-check
+        run: bash .octopus-base-helper/.github/scripts/check-packages.sh diagnose
 
       # On a Sonatype publish failure, surface WHY (and whether a retry can help):
       #  (1) HTTP status + body of the account's staging profiles;

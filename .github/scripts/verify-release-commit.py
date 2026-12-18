@@ -47,7 +47,7 @@ if __name__ == "__main__":
             for pom in sys.argv[3:]:
                 check_pom(Path(pom).read_bytes(), pom, sys.argv[2], "Fix the generated POM before uploading.")
         elif sys.argv[1] == "--pom":
-            check_pom(sys.stdin.buffer.read(), sys.argv[2], sys.argv[3])
+            check_pom(sys.stdin.buffer.read(), sys.argv[2], sys.argv[3], "Verify the original run before manual recovery.")
         else:
             central(*sys.argv[1:])
     except (OSError, ValueError, ET.ParseError) as error:
