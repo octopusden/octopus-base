@@ -106,6 +106,12 @@ repo1_serves_all() { # 0 only when every expected file answers 200; stops at the
       fi
       repo1_retry_after
       [ "$code" = "200" ] || { repo1_miss "$base.pom" "$code"; return 1; }
+      # Check the exact deployment POM already downloaded for the file sweep.
+      # Do this before caching its packaging, on both fresh and resumed releases.
+      if [[ -n "${REPO1_VERIFY_SHA+x}" ]]; then
+        python3 "$(dirname "${BASH_SOURCE[0]}")/verify-release-commit.py" --pom "$c" "$REPO1_VERIFY_SHA" < "$PKG_POM" ||
+          fail_deterministic "Published POM for $c does not confirm the original commit. Verify the release manually before recovery."
+      fi
       pkg=$(pom_packaging "$PKG_POM" 2>/dev/null) || { pkg=jar; echo "  $c: pom not parsable - assuming jar"; }
       # The text comes from repo1 and reaches the log: only plain tokens are echoed.
       case "$pkg" in *[!A-Za-z0-9._-]*) pkg=unknown ;; esac
