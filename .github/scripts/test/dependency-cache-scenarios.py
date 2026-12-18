@@ -97,6 +97,36 @@ with TemporaryDirectory() as tmp:
         assert (result.returncode == 0) == ok, result.stderr
 print("Dependency cache scenarios passed")
 
+# Keep Resolver 2 origin keys intact. Mixed and local origins must still disqualify a file.
+with TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    repo = root / "repo"
+    repo.mkdir()
+    qualified = "central-8fac3ebd6edbaca3c794783fa38088af0aa128e7="
+    alternate = "central-8acfd72d699ec69e88df063ce2e6ca19133ffba2="
+    cases = {
+        "legacy.jar": ["central="],
+        "parent.pom": [qualified],
+        "both.jar": ["central=", alternate],
+        "mixed.jar": [qualified, "private="],
+        "installed.jar": [qualified, "="],
+        "ambiguous.jar": [qualified, alternate],
+        "short.jar": ["central-deadbeef="],
+        "invalid.jar": ["central-" + "z" * 40 + "="],
+        "other.jar": ["other-" + "a" * 40 + "="],
+    }
+    for name in cases:
+        (repo / name).touch()
+    (repo / "_remote.repositories").write_text("".join(
+        f"{name}>{key}\n" for name, keys in cases.items() for key in keys))
+    staged = root / "staged"
+    subprocess.run([sys.executable, scripts / "filter-maven-cache.py", repo, staged, "--central-only"], check=True)
+    kept = {"legacy.jar", "parent.pom", "both.jar"}
+    assert {p.name for p in staged.iterdir()} == kept | {"_remote.repositories"}
+    assert set((staged / "_remote.repositories").read_text().splitlines()) == {
+        f"{name}>{key}" for name in kept for key in cases[name]
+    }
+
 # Read filtered downloads before versions:set without adding a release writer.
 build = (workflows / "common-java-maven-build.yml").read_text()
 release = (workflows / "common-java-maven-release.yml").read_text()
@@ -174,8 +204,21 @@ with TemporaryDirectory() as tmp:
         (root / "pom.xml").write_text(
             "<project><modelVersion>4.0.0</modelVersion><parent><groupId>org.example</groupId>"
             "<artifactId>parent</artifactId><version>2.3.2</version><relativePath/></parent>"
-            "<artifactId>child</artifactId><packaging>pom</packaging></project>")
+            "<artifactId>child</artifactId><packaging>pom</packaging>"
+            f"<repositories><repository><id>central</id><url>{restored.as_uri()}</url>"
+            "</repository></repositories></project>")
         (root / "empty.xml").write_text("<settings/>")
-        subprocess.run(["mvn", "-o", "-B", "-gs", "empty.xml", "-s", "empty.xml",
-                        f"-Dmaven.repo.local={restored}", "validate"], cwd=tmp, env=env, check=True)
+        # Let the installed Maven write its real tracking keys from a file-only repository.
+        fresh = root / "fresh"
+        filtered = root / "filtered"
+        mvn = ["mvn", "-B", "-gs", "empty.xml", "-s", "empty.xml"]
+        subprocess.run([*mvn, f"-Dmaven.repo.local={fresh}", "validate"], cwd=tmp, env=env, check=True)
+        subprocess.run([sys.executable, scripts / "filter-maven-cache.py", fresh, filtered, "--central-only"],
+                       check=True)
+        marker = parent.relative_to(repo) / "_remote.repositories"
+        keys = {line for line in (fresh / marker).read_text().splitlines()
+                if line.startswith("parent-2.3.2.pom>")}
+        assert keys and set((filtered / marker).read_text().splitlines()) == keys
+        (restored / parent.relative_to(repo) / "parent-2.3.2.pom").unlink()
+        subprocess.run([*mvn, "-o", f"-Dmaven.repo.local={filtered}", "validate"], cwd=tmp, env=env, check=True)
 print("PASS filtered Maven build cache and read-only release restore")

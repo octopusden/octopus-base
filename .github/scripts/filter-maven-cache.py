@@ -1,4 +1,5 @@
 """Stage remote Maven downloads without modifying the runner's local repository."""
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -11,18 +12,23 @@ target.mkdir(parents=True, exist_ok=False)
 for marker in repo.rglob("_remote.repositories"):
     if not marker.is_file() or marker.is_symlink() or marker.parent.name.endswith("-SNAPSHOT"):
         continue
-    remote, local = set(), set()
+    remote, local = {}, set()
     for line in marker.read_text(encoding="latin1").splitlines():
         if line.startswith(("#", "!")) or ">" not in line:
             continue
         name, origin = line.split(">", 1)
-        if origin == "=" or (central_only and origin != "central="):
+        # Resolver 2 qualifies repository IDs with the SHA-1 of the URL.
+        if origin == "=" or (central_only and not re.fullmatch(r"central(?:-[0-9a-f]{40})?=", origin)):
             local.add(name)
         elif origin.endswith("="):
-            remote.add(name)
+            remote.setdefault(name, set()).add(origin)
     # A local install may overwrite an earlier download of the same coordinate.
     for source in marker.parent.iterdir():
-        if source.name not in remote - local or source.is_symlink() or not source.is_file():
+        origins = remote.get(source.name)
+        if not origins or source.name in local or source.is_symlink() or not source.is_file():
+            continue
+        # A legacy marker may accompany one qualified origin, never two different URLs.
+        if central_only and len(origins - {"central="}) > 1:
             continue
         if central_only and (source.name == marker.name or source.name.endswith(".lastUpdated")):
             continue
@@ -33,5 +39,6 @@ for marker in repo.rglob("_remote.repositories"):
                 shutil.copy2(marker, folder)
         if central_only:
             with (folder / marker.name).open("a", encoding="latin1") as out:
-                out.write(f"{source.name}>central=\n")
+                for origin in sorted(origins):
+                    out.write(f"{source.name}>{origin}\n")
         shutil.copy2(source, folder)
