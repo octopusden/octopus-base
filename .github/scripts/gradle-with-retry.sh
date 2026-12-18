@@ -33,6 +33,12 @@ deterministic='Compilation error|Compilation failed|There were failing tests'
 log="$(mktemp "${RUNNER_TEMP:-/tmp}/gradle-build.XXXXXX")"
 trap 'rm -f "$log"' EXIT
 
+retry_result() {
+  if [ "$attempt" -eq 2 ]; then
+    echo "DOWNLOAD_RETRY tool=gradle result=$1"
+  fi
+}
+
 max_attempts=2
 attempt=1
 extra_args=()
@@ -41,24 +47,39 @@ while :; do
   # The `+` expansion keeps an empty array from tripping `set -u` on bash < 4.4.
   "$@" ${extra_args[@]+"${extra_args[@]}"} 2>&1 | tee "$log"
   rc=${PIPESTATUS[0]}
-  [ "$rc" -eq 0 ] && exit 0
+  if [ "$rc" -eq 0 ]; then
+    retry_result success
+    exit 0
+  fi
 
   report="$(sed -n '/^\* What went wrong:/,/^\* Try:/p' "$log")"
   if ! grep -qE "$transient" <<<"$report"; then
+    retry_result other_failure
     exit "$rc"
   fi
-  if grep -qE "$deterministic" <<<"$report"; then
+  # Veto the retry on attempt one. A repeated transfer error still counts on attempt two.
+  if [ "$attempt" -eq 1 ] && grep -qE "$deterministic" <<<"$report"; then
     echo "Gradle failed on the code under test as well as on a download; not retrying." >&2
+    retry_result other_failure
     exit "$rc"
   fi
 
   if [ "$attempt" -ge "$max_attempts" ]; then
     echo "::error title=Gradle download failed on every attempt::A lost download survived ${max_attempts} attempt(s); this is an outage rather than a blip. The --info log above has the HTTP error." >&2
+    retry_result download_failure
     exit "$rc"
   fi
 
   cause="$(grep -m1 -oE "$transient" <<<"$report")"
   echo "::warning title=Gradle download retried::Attempt ${attempt} failed on a lost download (${cause}), not on the code under test; retrying once with --info. Recurrence is a cost, not a fix — see TD-002."
+  delay=${OCTOPUS_RETRY_DELAY_SECONDS:-$((120 + RANDOM % 61))}
+  if [[ ! "$delay" =~ ^[0-9]{1,3}$ ]] || (( 10#$delay > 180 )); then
+    echo "Invalid retry delay" >&2
+    exit "$rc"
+  fi
+  echo "Waiting ${delay}s before the second attempt."
+  sleep "$delay" || exit "$rc"
+  echo "DOWNLOAD_RETRY tool=gradle result=started"
   attempt=$((attempt + 1))
   extra_args=(--info)
 done
