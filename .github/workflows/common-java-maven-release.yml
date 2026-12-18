@@ -44,7 +44,7 @@ on:
         type: string
         default: ''
       maven-version:
-        description: Maven version to release with, downloaded from Maven Central (archive.apache.org when that download fails) and checked against the published sha512. The runner image's own Maven is not used.
+        description: Maven version to release with, verified with SHA-512 and cached for the default version on GitHub-hosted runners. The runner image's own Maven is not used.
         type: string
         default: 3.10.0
     secrets:
@@ -375,6 +375,22 @@ jobs:
 
       # The runner image's Maven changes under the same label (#246), so Maven comes from here.
       # Every copy of this step is identical; see .github/scripts/test/maven-install-scenarios.sh.
+      # Pin independently of both the cache and the caller's checkout.
+      - name: Select Maven distribution checksum
+        id: maven-pin
+        if: runner.environment == 'github-hosted' && inputs.maven-version == '3.10.0'
+        shell: bash
+        run: echo 'sha512=908b1501bfb420bf7c8affb855534a9c407fd6099367bfb9f2f2dcb8e9799102bffb84518cde74c679bd76870247c6528683abdd620581bffa90f95d92d175aa' >> "$GITHUB_OUTPUT"
+
+      - name: Restore Maven distribution
+        id: maven-dist
+        if: steps.maven-pin.outputs.sha512 != ''
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/maven-3.10.0/maven.tar.gz
+          key: maven-dist-v1-3.10.0-${{ steps.maven-pin.outputs.sha512 }}
+
       - name: Install Maven
         shell: bash
         # The hard bound on the downloads below, which a slow transfer can otherwise stretch; it
@@ -382,6 +398,8 @@ jobs:
         timeout-minutes: 10
         env:
           MAVEN_VERSION: ${{ inputs.maven-version }}
+          PINNED_SHA512: ${{ steps.maven-pin.outputs.sha512 }}
+          DIST_CACHE_HIT: ${{ steps.maven-dist.outputs.cache-hit }}
         run: |
           if [[ ! "${MAVEN_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error title=Invalid maven-version::'${MAVEN_VERSION}' is not a Maven version." >&2
@@ -412,7 +430,21 @@ jobs:
           # Central answers GitHub runners' bursts with 429 for minutes at a time. With no
           # Retry-After, five attempts 30 s apart over two minutes outlast a short burst; a longer
           # one, or a Retry-After past the window, goes to archive.apache.org.
-          if get 4 30 120 "${stall[@]}" -o "${dir}/maven.tar.gz" "${central}"; then
+          expected="${PINNED_SHA512:-}"
+          started=$SECONDS
+          cached=false
+          if [[ -n "$expected" && "${DIST_CACHE_HIT:-}" == true ]]; then
+            if [[ -f "$dir/maven.tar.gz" && ! -L "$dir/maven.tar.gz" ]] &&
+                [[ "$(sha512sum "$dir/maven.tar.gz" | awk '{print $1}')" == "$expected" ]]; then
+              cached=true
+            else
+              echo "::warning::Missing or corrupt Maven cache entry. Downloading a fresh archive."
+              rm -f -- "$dir/maven.tar.gz"
+            fi
+          fi
+          if [[ "$cached" == true ]]; then
+            from="Actions cache"
+          elif get 4 30 120 "${stall[@]}" -o "${dir}/maven.tar.gz" "${central}"; then
             from="Maven Central"
           else
             echo "::warning title=Maven download from Central failed::${name} could not be downloaded from Maven Central (see the curl errors above); trying archive.apache.org." >&2
@@ -425,7 +457,9 @@ jobs:
           # The ~128-byte .sha512 comes from Central first even for an archive.apache.org archive:
           # when Central answers, two hosts would have to serve the same wrong file. Its short
           # window costs little when Central is still refusing.
-          if get 2 5 15 --max-time 10 -o "${dir}/maven.tar.gz.sha512" "${central}.sha512"; then
+          if [[ -n "$expected" ]]; then
+            sum_from="workflow pin"
+          elif get 2 5 15 --max-time 10 -o "${dir}/maven.tar.gz.sha512" "${central}.sha512"; then
             sum_from="Maven Central"
           elif get 2 5 15 --max-time 10 -o "${dir}/maven.tar.gz.sha512" "${archive}.sha512"; then
             sum_from="archive.apache.org"
@@ -433,9 +467,10 @@ jobs:
             echo "::error title=Maven checksum unavailable::${name}.sha512 could not be downloaded from Maven Central or archive.apache.org." >&2
             exit 1
           fi
-          # The published .sha512 holds the bare hash; the first field also covers a "<hash>  <file>"
-          # line. Compared as strings, so an empty or malformed file is a mismatch on every sha512sum.
-          expected="$(awk 'NR == 1 { print $1 }' "${dir}/maven.tar.gz.sha512")"
+          if [[ -z "$expected" ]]; then
+            expected="$(awk 'NR == 1 { print $1 }' "${dir}/maven.tar.gz.sha512")"
+          fi
+          echo "Maven distribution source=$from elapsed_seconds=$((SECONDS - started))"
           actual="$(sha512sum "${dir}/maven.tar.gz" | awk '{ print $1 }')"
           if [[ "${actual}" != "${expected}" ]]; then
             echo "::error title=Maven checksum mismatch::${name} from ${from} has sha512 ${actual}, ${sum_from} publishes '${expected}'." >&2
@@ -445,6 +480,14 @@ jobs:
           echo "${dir}/apache-maven-${MAVEN_VERSION}/bin" >> "${GITHUB_PATH}"
           echo "Maven ${MAVEN_VERSION}: archive from ${from}, sha512 from ${sum_from}."
           "${dir}/apache-maven-${MAVEN_VERSION}/bin/mvn" -v
+
+      - name: Save verified Maven distribution
+        if: steps.built-commit.outputs.sha == github.sha && steps.maven-pin.outputs.sha512 != '' && steps.maven-dist.outputs.cache-hit != 'true' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/maven-3.10.0/maven.tar.gz
+          key: ${{ steps.maven-dist.outputs.cache-primary-key }}
 
       - name: Set new version for maven
         run: mvn --batch-mode org.codehaus.mojo:versions-maven-plugin:2.13.0:set -DnewVersion=${{ env.BUILD_VERSION }}

@@ -110,7 +110,29 @@ for path in sorted(glob.glob(os.path.join(wf_dir, "common-*.yml"))):
         jdk_at = [i for i in range(first, end) if JDK.search(lines[i])]
         if not jdk_at or jdk_at[-1] > step_at[0]:
             problems.append("%s: the step does not come after the job's last setup-java" % where)
-        copies.append((where, step_block(lines, step_at[0])))
+        install = step_at[0]
+        pin = lines.index("      - name: Select Maven distribution checksum", first, install)
+        restore = lines.index("      - name: Restore Maven distribution", pin, install)
+        save = lines.index("      - name: Save verified Maven distribution", install, end)
+        before = "\n".join(lines[pin:restore])
+        read = "\n".join(step_block(lines, restore))
+        write = "\n".join(step_block(lines, save))
+        assert "inputs.maven-version == '3.10.0'" in before and "runner.environment == 'github-hosted'" in before
+        assert re.search(r"sha512=[0-9a-f]{128}'", before)
+        assert "maven-dist-v1-3.10.0-${{ steps.maven-pin.outputs.sha512 }}" in read and "restore-keys" not in read
+        assert "steps.maven-dist.outputs.cache-primary-key" in write
+        for part in (read, write):
+            assert "steps.maven-pin.outputs.sha512 != ''" in part
+            assert "path: ${{ runner.temp }}/maven-3.10.0/maven.tar.gz" in part
+        if name == "common-java-maven-release.yml":
+            guard = "if: steps.built-commit.outputs.sha == github.sha && "
+            assert guard in write
+            write = write.replace(guard, "if: ")
+        assert "if: steps.maven-pin.outputs.sha512 != '' && steps.maven-dist.outputs.cache-hit != 'true' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')" in [l.strip() for l in write.splitlines()]
+        copies.append((where, step_block(lines, install)))
+        if len(copies) == 1:
+            contract = (before, read, write)
+        assert contract == (before, read, write), where
 
 if found != EXPECTED:
     problems.append("workflows running mvn changed: missing %s, unexpected %s"
@@ -125,6 +147,8 @@ else:
     stripped = [l.strip() for l in ref]
     if "MAVEN_VERSION: ${{ inputs.maven-version }}" not in stripped:
         problems.append("the step does not take MAVEN_VERSION from the maven-version input")
+    assert "PINNED_SHA512: ${{ steps.maven-pin.outputs.sha512 }}" in stripped
+    assert "DIST_CACHE_HIT: ${{ steps.maven-dist.outputs.cache-hit }}" in stripped
     if "shell: bash" not in stripped:
         problems.append("the scenarios model 'shell: bash'; the step declares something else")
     if "timeout-minutes: 10" not in stripped:
@@ -222,11 +246,16 @@ run() {
   local name="$1" erc="$2" check="$3"
   local dir="$tmp/case-$pass-$fail" rc ok=true
   mkdir -p "$dir/rt" "$dir/ws" "$dir/state"
+  if [ -n "${CACHED:-}" ]; then
+    mkdir -p "$dir/rt/maven-$VERSION"
+    cp "$CACHED" "$dir/rt/maven-$VERSION/maven.tar.gz"
+  fi
   : > "$dir/github_path"; : > "$dir/curl.log"
   local sum_file=""
   if [ "${SUM-}" = EMPTY ]; then : > "$dir/sum"; sum_file="$dir/sum"
   elif [ -n "${SUM-}" ]; then printf '%s' "$SUM" > "$dir/sum"; sum_file="$dir/sum"; fi
   ( cd "$dir/ws" && PATH="$tmp/bin:$PATH" MAVEN_VERSION="$MAVEN_VERSION" \
+      PINNED_SHA512="${PIN:-}" DIST_CACHE_HIT="${HIT:-}" \
       RUNNER_TEMP="$dir/rt" GITHUB_PATH="$dir/github_path" CURL_LOG="$dir/curl.log" STATE="$dir/state" \
       SERVE_SUM="$sum_file" SERVE_ARCHIVE="${TGZ:+$fixtures/archive.tar.gz}" \
       FAIL_central_tgz="${FAIL_central_tgz:-0}" FAIL_central_sum="${FAIL_central_sum:-0}" \
@@ -257,6 +286,19 @@ L_ARCHIVE="$(limits "$ARCHIVE" "retry=2 delay=10 window=30 limit=- stall=102400/
 L_CENTRAL_SUM="$(limits "$CENTRAL.sha512" "retry=2 delay=5 window=15 limit=10 stall=-/-")"
 L_ARCHIVE_SUM="$(limits "$ARCHIVE.sha512" "retry=2 delay=5 window=15 limit=10 stall=-/-")"
 called() { echo 'grep -qxF -- "'"$1"'" curl.log'; }
+
+MAVEN_VERSION=$VERSION PIN=$good_sum HIT=true CACHED="$fixtures/archive.tar.gz" \
+run "a verified cache hit needs no network" 0 "$installed"' && [ ! -s curl.log ] && grep -q "archive from Actions cache" out.txt'
+MAVEN_VERSION=$VERSION PIN=$good_sum TGZ=1 \
+run "cold cache verifies the download against the pin" 0 "$installed"' && [ "$(grep -c "^call" curl.log)" = 1 ]'
+MAVEN_VERSION=$VERSION PIN=$good_sum HIT=true TGZ=1 \
+run "missing file on a reported hit downloads again" 0 "$installed"' && grep -q "Missing or corrupt" out.txt'
+MAVEN_VERSION=$VERSION PIN=$good_sum HIT=true CACHED="$body" TGZ=1 FAIL_central_tgz=5 \
+run "corrupt cache and Central 429 recover through Apache" 0 "$installed"' && grep -q "archive from archive.apache.org" out.txt'
+MAVEN_VERSION=$VERSION PIN=$bad_sum HIT=true CACHED="$fixtures/archive.tar.gz" TGZ=1 SUM=$good_sum \
+run "a mismatching pin blocks both cached and fresh binaries" 1 "$nothing"' && grep -q "checksum mismatch" out.txt'
+MAVEN_VERSION=$VERSION HIT=true CACHED="$fixtures/archive.tar.gz" TGZ=1 SUM=$good_sum \
+run "an unpinned version ignores the cache" 0 "$installed"' && [ "$(grep -c "^call" curl.log)" = 2 ]'
 
 # One run, every property of the happy path; each failed assertion names itself.
 MAVEN_VERSION=$VERSION SUM="$good_sum" TGZ=1 \

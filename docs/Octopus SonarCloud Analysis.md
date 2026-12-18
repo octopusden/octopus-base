@@ -333,7 +333,7 @@ Maven only:
 | `scanner-java-version` | `21` | The JDK the scanner runs on |
 | `scanner-maven-plugin-version` | `5.7.0.6970` | Pinned scanner plugin |
 | `mvn-parameters` | *(empty)* | Extra Maven parameters, passed to **both** the build and the analysis |
-| `maven-version` | `3.10.0` | Maven to run, downloaded from Maven Central (archive.apache.org when that download fails) and checked against the published sha512; the runner image's Maven is not used |
+| `maven-version` | `3.10.0` | Maven to run, verified with SHA-512 and cached for the default version on GitHub-hosted runners; the runner image's Maven is not used |
 
 Secret: `SONAR_TOKEN`. Declared optional in both workflow contracts, but the analysis cannot run
 without it — see *Prerequisites* for why the declaration reads that way.
