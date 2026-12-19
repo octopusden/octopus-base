@@ -195,6 +195,8 @@ jobs:
       - name: GitHub Packages presence scenarios
         shell: bash
         run: bash .github/scripts/test/github-packages-presence-scenarios.sh
+      - name: Check Gradle release ordering and registration offline
+        run: ruby .github/scripts/test/registration-scenarios.rb
       - name: Central files served scenarios
         shell: bash
         run: bash .github/scripts/test/central-files-served-scenarios.sh
