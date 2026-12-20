@@ -31,11 +31,19 @@ log = workflow("#{base}/.github/workflows/common-register-release.yml")
 defaults = (log['on'] || log.fetch(true)).fetch('workflow_call').fetch('inputs')
 steps = log.fetch('jobs').fetch('build').fetch('steps')
 module_step = steps.find { |step| step['id'] == 'set-module-name' }
-checkout = steps.find { |step| step['uses'].to_s.start_with?('actions/checkout@') }.fetch('with')
+helper_ref = steps.find { |step| step['id'] == 'helper-ref' }
+fetch = steps.find { |step| step['uses'].to_s.start_with?('actions/checkout@') }
+checkout = fetch.fetch('with')
 abort 'Expected the release-log helper from this workflow revision' unless
   checkout['repository'] == 'octopusden/octopus-base' && checkout['ref'] == '${{ steps.helper-ref.outputs.sha }}' &&
   checkout['path'] == '.octopus-base-helper' && checkout['sparse-checkout'] == '.github/scripts'
 guard = steps.find { |step| step['id'] == 'already-registered' }
+# The scenarios below install the helper themselves, so only these checks keep the
+# workflow fetching it whenever its ref is pinned, and before the lookup uses it.
+abort 'Helper must be fetched whenever its ref is pinned' unless
+  fetch['if'] == "${{ steps.helper-ref.outputs.sha != '' }}"
+abort 'Helper must be fetched after its ref is resolved and before lookup' unless
+  steps.index(helper_ref) < steps.index(fetch) && steps.index(fetch) < steps.index(guard)
 dispatches = steps.select { |step| step['run'].to_s.include?('/dispatches') }
 abort 'Expected one dispatch step' unless dispatches.size == 1
 dispatch = dispatches.first
