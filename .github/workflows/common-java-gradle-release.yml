@@ -840,7 +840,28 @@ jobs:
         if: inputs.docker-image && !inputs.dry-run && steps.preflight.outputs.mode != 'finish' && inputs.resume-deployment-id == '' && steps.ghp-presence.outputs.missing != 'false'
         env:
           DOCKER_IMAGE: ${{ inputs.docker-image }}
-        run: docker push "ghcr.io/octopusden/$DOCKER_IMAGE:$BUILD_VERSION"
+        # ghcr.io sometimes refuses a finished image with "unknown blob". A new run would rebuild it
+        # with new layers, so repeat only the push: layers already in the registry are skipped.
+        run: |
+          set -euo pipefail
+          image="ghcr.io/octopusden/$DOCKER_IMAGE:$BUILD_VERSION"
+          log="$RUNNER_TEMP/docker-push.log"
+          for delay in 30 60 120 0; do
+            if docker push "$image" 2>&1 | tee "$log"; then
+              exit 0
+            fi
+            reason="$(tail -n 1 "$log" | tr -cd '[:print:]' | cut -c1-200)"
+            if grep -qiE '(denied|unauthorized):' "$log"; then
+              echo "::error title=Docker push refused::ghcr.io denied access to $image (${reason}), so the push was not repeated. This run has published nothing to Maven Central or GitHub Packages. Fix the access, then start the release again (hybrid flow: same version and commit)."
+              exit 1
+            fi
+            if [ "$delay" -gt 0 ]; then
+              echo "::warning title=Docker push retried::Pushing $image failed (${reason}); trying again in ${delay}s."
+              sleep "$delay"
+            fi
+          done
+          echo "::error title=Docker push failed on every attempt::Could not push $image in 4 attempts (${reason}). This run has published nothing to Maven Central or GitHub Packages, so it is safe to start the release again once ghcr.io recovers (hybrid flow: same version and commit)."
+          exit 1
 
       # Maven Central is for artifacts other projects consume as a DEPENDENCY. A Spring Boot
       # executable jar or a shadow/uber jar there is usually unintended — Gradle module metadata

@@ -250,6 +250,11 @@ jobs:
       - name: Gradle retry scenarios
         shell: bash
         run: bash .github/scripts/test/gradle-with-retry-scenarios.sh
+      # Also an inline step body. A push that ghcr.io drops is repeated without a rebuild, a denied
+      # one is not, and a push that never succeeds must stop the release before Central.
+      - name: Docker push retry scenarios
+        shell: bash
+        run: bash .github/scripts/test/docker-push-retry-scenarios.sh
       # consumer-verify runs the install on the happy path only. Central's 429s, the
       # archive.apache.org fallback, a checksum mismatch, a missing file and a maven-version that
       # is not a version are reachable only against a stubbed curl.
