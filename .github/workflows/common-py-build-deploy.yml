@@ -48,11 +48,13 @@ jobs:
       - name: Remove tars
         run: rm -f dist/*.tar.gz
       - name: Publish
+        if: ${{ github.event_name != 'push' || github.ref_name == github.event.repository.default_branch }}
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           password: ${{ secrets.PYPI_API_TOKEN }}
           verbose: false
           repository-url: ${{ vars.PYPI_REPO_URL }}
+          skip-existing: ${{ inputs.process_env == 'Test' }}
   build-deploy-for-python3:
     if: ${{ contains(inputs.python_versions, '3') == true }}
     runs-on: ubuntu-24.04
@@ -84,8 +86,10 @@ jobs:
       - name: Remove tars
         run: rm -f dist/*.tar.gz
       - name: Publish
+        if: ${{ github.event_name != 'push' || github.ref_name == github.event.repository.default_branch }}
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           password: ${{ secrets.PYPI_API_TOKEN }}
           verbose: false
           repository-url: ${{ vars.PYPI_REPO_URL }}
+          skip-existing: ${{ inputs.process_env == 'Test' }}
