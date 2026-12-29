@@ -1,0 +1,39 @@
+name: Dependabot reviewers
+
+on:
+  schedule:
+    - cron: '13,43 * * * *'
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: Request reviews instead of previewing
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependabot-reviewers
+  cancel-in-progress: false
+
+jobs:
+  reviewers:
+    if: github.repository == 'octopusden/octopus-base' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Review open Dependabot PRs
+        env:
+          GH_TOKEN: ${{ secrets.DEPENDABOT_REVIEWERS_TOKEN }}
+          APPLY: ${{ inputs.apply || (github.event_name == 'schedule' && vars.DEPENDABOT_REVIEWERS_APPLY == 'true') }}
+        run: |
+          : "${GH_TOKEN:?Set DEPENDABOT_REVIEWERS_TOKEN}"
+          args=()
+          if [[ "$APPLY" == true ]]; then
+            args+=(--apply)
+          fi
+          python3 .github/scripts/dependabot-reviewers.py "${args[@]}"
