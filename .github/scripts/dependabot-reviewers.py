@@ -38,14 +38,21 @@ def process(repo, apply):
         if users is None:
             users = pages(f"{base}/collaborators")
         path = f"{base}/pulls/{pr['number']}"
-        names = candidates(users, pr, pages(f"{path}/reviews"))
-        if apply and names:
-            subprocess.run(
-                ["gh", "api", "--method", "POST", "--silent",
-                 f"{path}/requested_reviewers", "--input", "-"],
-                input=json.dumps({"reviewers": names}).encode(), check=True,
-            )
-        yield f"- [{repo}#{pr['number']}]({pr['html_url']}) — {', '.join(names) or 'no new reviewers'}"
+        label = f"{repo}#{pr['number']}"
+        link = f"- [{label}]({pr['html_url']})"
+        try:
+            names = candidates(users, pr, pages(f"{path}/reviews"))
+            if apply and names:
+                subprocess.run(
+                    ["gh", "api", "--method", "POST", "--silent",
+                     f"{path}/requested_reviewers", "--input", "-"],
+                    input=json.dumps({"reviewers": names}).encode(), check=True,
+                )
+        except (subprocess.CalledProcessError, KeyError, ValueError) as error:
+            print(f"{label}: {error}", file=sys.stderr)
+            yield f"{link} — failed", label
+            continue
+        yield f"{link} — {', '.join(names) or 'no new reviewers'}", None
 
 
 def main():
@@ -57,7 +64,10 @@ def main():
     failed = []
     for repo in repos:
         try:
-            report.extend(process(repo, args.apply))
+            for line, failure in process(repo, args.apply):
+                report.append(line)
+                if failure:
+                    failed.append(failure)
         except (subprocess.CalledProcessError, KeyError, ValueError) as error:
             print(f"{repo}: {error}", file=sys.stderr)
             failed.append(repo)
